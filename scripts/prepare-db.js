@@ -44,9 +44,41 @@ if (shouldPush && process.env.VERCEL === "1" && isPostgres) {
     process.env.DATABASE_URL_UNPOOLED ||
     process.env.POSTGRES_URL_NON_POOLING ||
     process.env.DATABASE_URL;
-  console.log("🔄 Syncing additive schema changes to PostgreSQL on Vercel...");
-  execSync("npx prisma db push --skip-generate", {
-    stdio: "inherit",
+  const additiveSql = `
+ALTER TABLE "Expense" ADD COLUMN IF NOT EXISTS "notes" TEXT;
+
+CREATE TABLE IF NOT EXISTS "ExpensePayer" (
+  "id" TEXT NOT NULL,
+  "expenseId" TEXT NOT NULL,
+  "memberId" TEXT NOT NULL,
+  "amountPaid" DOUBLE PRECISION NOT NULL,
+  CONSTRAINT "ExpensePayer_pkey" PRIMARY KEY ("id")
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS "ExpensePayer_expenseId_memberId_key"
+  ON "ExpensePayer"("expenseId", "memberId");
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ExpensePayer_expenseId_fkey') THEN
+    ALTER TABLE "ExpensePayer"
+      ADD CONSTRAINT "ExpensePayer_expenseId_fkey"
+      FOREIGN KEY ("expenseId") REFERENCES "Expense"("id")
+      ON DELETE CASCADE ON UPDATE CASCADE;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ExpensePayer_memberId_fkey') THEN
+    ALTER TABLE "ExpensePayer"
+      ADD CONSTRAINT "ExpensePayer_memberId_fkey"
+      FOREIGN KEY ("memberId") REFERENCES "Member"("id")
+      ON DELETE CASCADE ON UPDATE CASCADE;
+  END IF;
+END $$;
+`;
+  console.log("🔄 Applying non-destructive additive schema updates to PostgreSQL on Vercel...");
+  execSync("npx prisma db execute --stdin --schema prisma/schema.prisma", {
+    input: additiveSql,
+    stdio: ["pipe", "inherit", "inherit"],
     env: { ...process.env, DATABASE_URL: pushUrl },
   });
+  console.log("✔ Additive PostgreSQL schema sync complete.");
 }
