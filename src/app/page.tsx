@@ -266,7 +266,7 @@ function HomeContent() {
               disabled={isSeedingDemo}
               className="text-emerald-400 hover:text-emerald-300 font-semibold underline flex items-center gap-1"
             >
-              Try Goa Road Trip Demo 🏝️
+              Try Kerala Trip Demo (8 Friends) 🌴
             </button>
           </div>
         </div>

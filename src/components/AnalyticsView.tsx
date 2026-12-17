@@ -31,6 +31,12 @@ interface ExpenseSplit {
   };
 }
 
+interface ExpensePayer {
+  id: string;
+  memberId: string;
+  amountPaid: number;
+}
+
 interface Expense {
   id: string;
   title: string;
@@ -43,6 +49,7 @@ interface Expense {
     id: string;
     name: string;
   };
+  payers?: ExpensePayer[];
   splits: ExpenseSplit[];
 }
 
@@ -128,7 +135,13 @@ export function AnalyticsView({
     const map: Record<string, number> = {};
     for (const m of members) map[m.id] = 0;
     for (const exp of expenses) {
-      map[exp.payerId] = (map[exp.payerId] || 0) + exp.amount;
+      if (exp.payers && exp.payers.length > 0) {
+        for (const p of exp.payers) {
+          map[p.memberId] = (map[p.memberId] || 0) + p.amountPaid;
+        }
+      } else {
+        map[exp.payerId] = (map[exp.payerId] || 0) + exp.amount;
+      }
     }
 
     return members

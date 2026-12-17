@@ -695,10 +695,10 @@ function GroupDashboard({ slug }: { slug: string }) {
 
       {/* Main Content Area */}
       <main className="max-w-6xl w-full mx-auto px-3 sm:px-4 py-4 sm:py-6 flex-1 pb-28 sm:pb-8 print:hidden">
-        <div className="flex items-center gap-1 sm:gap-2 p-1 sm:p-1.5 bg-slate-900/90 border border-slate-800 rounded-2xl mb-4 sm:mb-6 max-w-xl overflow-x-auto no-scrollbar">
+        <div className="flex items-center gap-1 sm:gap-2 p-1 sm:p-1.5 bg-slate-900/90 border border-slate-800 rounded-2xl mb-4 sm:mb-6 max-w-2xl overflow-x-auto no-scrollbar">
           <button
             onClick={() => setActiveTab("balances")}
-            className={`flex-1 min-w-[70px] sm:min-w-0 flex items-center justify-center gap-1 sm:gap-1.5 py-2 sm:py-2.5 px-2 sm:px-3 rounded-xl text-xs font-bold transition-all shrink-0 ${
+            className={`shrink-0 sm:flex-1 whitespace-nowrap flex items-center justify-center gap-1 sm:gap-1.5 py-2 sm:py-2.5 px-2.5 sm:px-3 rounded-xl text-xs font-bold transition-all ${
               activeTab === "balances"
                 ? "bg-emerald-500 text-slate-950 shadow-md shadow-emerald-500/20"
                 : "text-slate-400 hover:text-slate-200"
@@ -709,7 +709,7 @@ function GroupDashboard({ slug }: { slug: string }) {
             <span className="sm:hidden">Balances</span>
             {simplifiedTransactions.length > 0 && (
               <span
-                className={`ml-1 px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
+                className={`ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
                   activeTab === "balances" ? "bg-slate-950 text-emerald-400" : "bg-emerald-500/20 text-emerald-400"
                 }`}
               >
@@ -720,7 +720,7 @@ function GroupDashboard({ slug }: { slug: string }) {
 
           <button
             onClick={() => setActiveTab("expenses")}
-            className={`flex-1 min-w-[70px] sm:min-w-0 flex items-center justify-center gap-1 sm:gap-1.5 py-2 sm:py-2.5 px-2 sm:px-3 rounded-xl text-xs font-bold transition-all shrink-0 ${
+            className={`shrink-0 sm:flex-1 whitespace-nowrap flex items-center justify-center gap-1 sm:gap-1.5 py-2 sm:py-2.5 px-2.5 sm:px-3 rounded-xl text-xs font-bold transition-all ${
               activeTab === "expenses"
                 ? "bg-emerald-500 text-slate-950 shadow-md shadow-emerald-500/20"
                 : "text-slate-400 hover:text-slate-200"
@@ -729,7 +729,7 @@ function GroupDashboard({ slug }: { slug: string }) {
             <Receipt className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
             <span>Expenses</span>
             <span
-              className={`ml-1 px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
+              className={`ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
                 activeTab === "expenses" ? "bg-slate-950 text-emerald-400" : "bg-slate-800 text-slate-300"
               }`}
             >
@@ -739,7 +739,7 @@ function GroupDashboard({ slug }: { slug: string }) {
 
           <button
             onClick={() => setActiveTab("members")}
-            className={`flex-1 min-w-[70px] sm:min-w-0 flex items-center justify-center gap-1 sm:gap-1.5 py-2 sm:py-2.5 px-2 sm:px-3 rounded-xl text-xs font-bold transition-all shrink-0 ${
+            className={`shrink-0 sm:flex-1 whitespace-nowrap flex items-center justify-center gap-1 sm:gap-1.5 py-2 sm:py-2.5 px-2.5 sm:px-3 rounded-xl text-xs font-bold transition-all ${
               activeTab === "members"
                 ? "bg-emerald-500 text-slate-950 shadow-md shadow-emerald-500/20"
                 : "text-slate-400 hover:text-slate-200"
@@ -748,7 +748,7 @@ function GroupDashboard({ slug }: { slug: string }) {
             <Users className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
             <span>Members</span>
             <span
-              className={`ml-1 px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
+              className={`ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
                 activeTab === "members" ? "bg-slate-950 text-emerald-400" : "bg-slate-800 text-slate-300"
               }`}
             >
@@ -758,7 +758,7 @@ function GroupDashboard({ slug }: { slug: string }) {
 
           <button
             onClick={() => setActiveTab("history")}
-            className={`flex-1 min-w-[70px] sm:min-w-0 flex items-center justify-center gap-1 sm:gap-1.5 py-2 sm:py-2.5 px-2 sm:px-3 rounded-xl text-xs font-bold transition-all shrink-0 ${
+            className={`shrink-0 sm:flex-1 whitespace-nowrap flex items-center justify-center gap-1 sm:gap-1.5 py-2 sm:py-2.5 px-2.5 sm:px-3 rounded-xl text-xs font-bold transition-all ${
               activeTab === "history"
                 ? "bg-emerald-500 text-slate-950 shadow-md shadow-emerald-500/20"
                 : "text-slate-400 hover:text-slate-200"
@@ -768,7 +768,7 @@ function GroupDashboard({ slug }: { slug: string }) {
             <span>Settled</span>
             {settlements.length > 0 && (
               <span
-                className={`ml-1 px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
+                className={`ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
                   activeTab === "history" ? "bg-slate-950 text-emerald-400" : "bg-slate-800 text-slate-300"
                 }`}
               >
@@ -779,7 +779,7 @@ function GroupDashboard({ slug }: { slug: string }) {
 
           <button
             onClick={() => setActiveTab("analytics")}
-            className={`flex-1 min-w-[70px] sm:min-w-0 flex items-center justify-center gap-1 sm:gap-1.5 py-2 sm:py-2.5 px-2 sm:px-3 rounded-xl text-xs font-bold transition-all shrink-0 ${
+            className={`shrink-0 sm:flex-1 whitespace-nowrap flex items-center justify-center gap-1 sm:gap-1.5 py-2 sm:py-2.5 px-2.5 sm:px-3 rounded-xl text-xs font-bold transition-all ${
               activeTab === "analytics"
                 ? "bg-emerald-500 text-slate-950 shadow-md shadow-emerald-500/20"
                 : "text-slate-400 hover:text-slate-200"
