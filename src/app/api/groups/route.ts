@@ -19,10 +19,23 @@ export async function POST(req: Request) {
       existing = await prisma.group.findUnique({ where: { slug } });
     }
 
-    // Default members if provided or default 2 members
-    const memberNames: string[] = Array.isArray(members) && members.length > 0
-      ? members.map((m: string) => m.trim()).filter(Boolean)
+    // Default members if provided or default 2 members (deduplicated case-insensitively)
+    const rawNames: string[] = Array.isArray(members) && members.length > 0
+      ? members.map((m: unknown) => (typeof m === "string" ? m.trim() : "")).filter(Boolean)
       : ["You", "Friend"];
+
+    const seen = new Set<string>();
+    const memberNames: string[] = [];
+    for (const mName of rawNames) {
+      const key = mName.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        memberNames.push(mName);
+      }
+    }
+    if (memberNames.length === 0) {
+      memberNames.push("You", "Friend");
+    }
 
     const group = await prisma.group.create({
       data: {

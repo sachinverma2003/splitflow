@@ -2,7 +2,11 @@ import crypto from "crypto";
 import { cookies } from "next/headers";
 import { prisma } from "./prisma";
 
-const SECRET = process.env.ADMIN_JWT_SECRET || "splitflow-secure-admin-secret-2026";
+const SECRET =
+  process.env.ADMIN_JWT_SECRET ||
+  (process.env.DATABASE_URL
+    ? crypto.createHash("sha256").update(`splitflow:${process.env.DATABASE_URL}`).digest("hex")
+    : "splitflow-local-dev-secret");
 
 export function hashAdminPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString("hex");

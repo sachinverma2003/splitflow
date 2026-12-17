@@ -5,15 +5,11 @@ import { useRouter } from "next/navigation";
 import {
   Sparkles,
   ArrowRight,
-  ShieldCheck,
   Zap,
   Users,
   QrCode,
   MessageSquare,
-  IndianRupee,
-  CheckCircle,
   Play,
-  Share2,
   Clock,
   Copy,
   Trash2,
@@ -46,7 +42,7 @@ function HomeContent() {
   const { toast } = useToast();
 
   useEffect(() => {
-    if (typeof window !== "undefined") {
+    const timer = setTimeout(() => {
       try {
         const raw = localStorage.getItem("splitflow_recent_groups");
         if (raw) {
@@ -55,7 +51,8 @@ function HomeContent() {
       } catch {
         // ignore
       }
-    }
+    }, 0);
+    return () => clearTimeout(timer);
   }, []);
 
   const handleRemoveRecent = (slug: string) => {
@@ -159,7 +156,7 @@ function HomeContent() {
         throw new Error(data.error || "Failed to load demo");
       }
 
-      toast("Loaded Goa Beach Trip demo!", "success");
+      toast("Loaded 8-person Munnar & Varkala Kerala Trip demo!", "success");
       router.push(`/g/${data.slug}`);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Error loading demo";

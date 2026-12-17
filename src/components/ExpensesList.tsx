@@ -17,11 +17,12 @@ import {
   Download,
   Printer,
   ArrowUpDown,
-  Filter,
-  Check,
+  Copy,
+  FileText,
 } from "lucide-react";
 import { useToast } from "./Toast";
 import { getAdminHeaders } from "@/lib/admin-client";
+import { formatLocalDateKey } from "@/lib/settlement-engine";
 
 interface ExpenseSplit {
   id: string;
@@ -34,20 +35,34 @@ interface ExpenseSplit {
   };
 }
 
-interface Expense {
+interface ExpensePayer {
+  id: string;
+  memberId: string;
+  amountPaid: number;
+  member: {
+    id: string;
+    name: string;
+  };
+}
+
+export interface Expense {
   id: string;
   title: string;
   amount: number;
   category: string;
   date: string;
   splitType: string;
+  notes?: string | null;
   payerId: string;
   payer: {
     id: string;
     name: string;
   };
+  payers?: ExpensePayer[];
   splits: ExpenseSplit[];
 }
+
+type SortOption = "date-desc" | "date-asc" | "amount-desc" | "amount-asc";
 
 interface ExpensesListProps {
   expenses: Expense[];
@@ -58,6 +73,7 @@ interface ExpensesListProps {
   hasAdmin?: boolean;
   isAdmin?: boolean;
   onOpenEditExpense?: (expense: Expense) => void;
+  onDuplicateExpense?: (expense: Expense) => void;
   activeMemberId?: string | null;
 }
 
@@ -68,6 +84,7 @@ const CATEGORY_EMOJIS: Record<string, string> = {
   Drinks: "🍸",
   Activities: "🏖️",
   Shopping: "🛍️",
+  Entertainment: "🎟️",
   General: "📦",
 };
 
@@ -80,16 +97,17 @@ export function ExpensesList({
   hasAdmin = false,
   isAdmin = false,
   onOpenEditExpense,
+  onDuplicateExpense,
   activeMemberId = null,
 }: ExpensesListProps) {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
-  // Search & Filter State
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedPayer, setSelectedPayer] = useState("ALL");
   const [selectedCategory, setSelectedCategory] = useState("ALL");
-  const [sortBy, setSortBy] = useState<"date-desc" | "date-asc" | "amount-desc" | "amount-asc">("date-desc");
+  const [onlyMine, setOnlyMine] = useState(false);
+  const [sortBy, setSortBy] = useState<SortOption>("date-desc");
 
   const { toast } = useToast();
 
@@ -97,11 +115,14 @@ export function ExpensesList({
     setExpandedId((prev) => (prev === id ? null : id));
   };
 
-  // Distinct Payers & Categories from active data
   const uniquePayers = useMemo(() => {
     const payers = new Map<string, string>();
     for (const exp of expenses) {
-      if (exp.payer?.id) {
+      if (exp.payers && exp.payers.length > 0) {
+        exp.payers.forEach((p) => {
+          if (p.member?.id) payers.set(p.member.id, p.member.name);
+        });
+      } else if (exp.payer?.id) {
         payers.set(exp.payer.id, exp.payer.name);
       }
     }
@@ -116,27 +137,39 @@ export function ExpensesList({
     return Array.from(cats);
   }, [expenses]);
 
-  // Filter & Sort Logic
   const filteredExpenses = useMemo(() => {
     return expenses
       .filter((exp) => {
-        // 1. Text Search (title, amount, payer name)
         if (searchQuery.trim()) {
           const q = searchQuery.toLowerCase().trim();
           const matchesTitle = exp.title.toLowerCase().includes(q);
-          const matchesPayer = exp.payer?.name?.toLowerCase().includes(q);
+          const matchesNotes = exp.notes?.toLowerCase().includes(q);
+          const matchesPayer =
+            exp.payer?.name?.toLowerCase().includes(q) ||
+            exp.payers?.some((p) => p.member?.name?.toLowerCase().includes(q));
           const matchesAmount = exp.amount.toString().includes(q);
-          if (!matchesTitle && !matchesPayer && !matchesAmount) return false;
+          if (!matchesTitle && !matchesNotes && !matchesPayer && !matchesAmount) return false;
         }
 
-        // 2. Payer Filter
-        if (selectedPayer !== "ALL" && exp.payerId !== selectedPayer) {
-          return false;
+        if (selectedPayer !== "ALL") {
+          const paidBySelected =
+            exp.payers && exp.payers.length > 0
+              ? exp.payers.some((p) => p.memberId === selectedPayer)
+              : exp.payerId === selectedPayer;
+          if (!paidBySelected) return false;
         }
 
-        // 3. Category Filter
         if (selectedCategory !== "ALL" && exp.category !== selectedCategory) {
           return false;
+        }
+
+        if (onlyMine && activeMemberId) {
+          const isPayer =
+            exp.payers && exp.payers.length > 0
+              ? exp.payers.some((p) => p.memberId === activeMemberId)
+              : exp.payerId === activeMemberId;
+          const isInSplit = exp.splits.some((s) => s.memberId === activeMemberId && s.amountOwed > 0);
+          if (!isPayer && !isInSplit) return false;
         }
 
         return true;
@@ -156,13 +189,12 @@ export function ExpensesList({
         }
         return 0;
       });
-  }, [expenses, searchQuery, selectedPayer, selectedCategory, sortBy]);
+  }, [expenses, searchQuery, selectedPayer, selectedCategory, onlyMine, activeMemberId, sortBy]);
 
   const totalFilteredAmount = useMemo(() => {
     return filteredExpenses.reduce((sum, exp) => sum + exp.amount, 0);
   }, [filteredExpenses]);
 
-  // CSV Export Handler
   const handleExportCSV = () => {
     if (filteredExpenses.length === 0) {
       toast("No expenses to export", "info");
@@ -178,10 +210,15 @@ export function ExpensesList({
       "Split Type",
       "Participants Count",
       "Split Breakdown",
+      "Notes",
     ];
 
     const rows = filteredExpenses.map((exp) => {
-      const formattedDate = new Date(exp.date).toISOString().split("T")[0];
+      const formattedDate = formatLocalDateKey(exp.date);
+      const paidByText =
+        exp.payers && exp.payers.length > 1
+          ? exp.payers.map((p) => `${p.member.name} (₹${p.amountPaid.toFixed(2)})`).join(" + ")
+          : exp.payer.name;
       const splitsSummary = exp.splits
         .map((s) => `${s.member.name}: ₹${s.amountOwed.toFixed(2)}`)
         .join("; ");
@@ -190,11 +227,12 @@ export function ExpensesList({
         `"${formattedDate}"`,
         `"${exp.title.replace(/"/g, '""')}"`,
         `"${exp.category}"`,
-        `"${exp.payer.name.replace(/"/g, '""')}"`,
+        `"${paidByText.replace(/"/g, '""')}"`,
         exp.amount.toFixed(2),
         `"${exp.splitType}"`,
         exp.splits.length,
         `"${splitsSummary.replace(/"/g, '""')}"`,
+        `"${(exp.notes || "").replace(/"/g, '""')}"`,
       ].join(",");
     });
 
@@ -212,7 +250,6 @@ export function ExpensesList({
     toast(`Exported ${filteredExpenses.length} expenses to CSV!`, "success");
   };
 
-  // Print Statement Handler
   const handlePrint = () => {
     window.print();
   };
@@ -221,6 +258,7 @@ export function ExpensesList({
     setSearchQuery("");
     setSelectedPayer("ALL");
     setSelectedCategory("ALL");
+    setOnlyMine(false);
     setSortBy("date-desc");
   };
 
@@ -277,22 +315,21 @@ export function ExpensesList({
     searchQuery.trim() !== "" ||
     selectedPayer !== "ALL" ||
     selectedCategory !== "ALL" ||
+    onlyMine ||
     sortBy !== "date-desc";
 
   return (
     <div className="space-y-3.5">
-      {/* 1. Search & Action Toolbar (Hidden during print) */}
+      {/* 1. Search & Action Toolbar */}
       <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-3 sm:p-4 shadow-lg space-y-3 no-print">
-        {/* Row 1: Search Input & Quick Export Buttons */}
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-          {/* Search Box */}
           <div className="relative flex-1">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search expenses, amounts, or payers..."
+              placeholder="Search expenses, notes, amounts, or payers..."
               className="w-full pl-9 pr-8 py-2 bg-slate-950 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500/60 focus:ring-1 focus:ring-emerald-500/40 transition-colors"
             />
             {searchQuery && (
@@ -305,13 +342,11 @@ export function ExpensesList({
             )}
           </div>
 
-          {/* Action Tools: Sort Dropdown + Export CSV + Print */}
           <div className="flex items-center gap-2 shrink-0">
-            {/* Sort Selector */}
             <div className="relative flex items-center">
               <select
                 value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as any)}
+                onChange={(e) => setSortBy(e.target.value as SortOption)}
                 className="appearance-none bg-slate-950 border border-slate-800 text-slate-200 text-xs font-medium rounded-xl pl-8 pr-7 py-2 focus:outline-none focus:border-slate-700 cursor-pointer"
                 title="Sort expenses list"
               >
@@ -324,7 +359,6 @@ export function ExpensesList({
               <ChevronDown className="w-3 h-3 text-slate-500 absolute right-2 pointer-events-none" />
             </div>
 
-            {/* Export CSV Button */}
             <button
               type="button"
               onClick={handleExportCSV}
@@ -335,7 +369,6 @@ export function ExpensesList({
               <span className="hidden sm:inline">CSV</span>
             </button>
 
-            {/* Print Statement Button */}
             <button
               type="button"
               onClick={handlePrint}
@@ -348,9 +381,8 @@ export function ExpensesList({
           </div>
         </div>
 
-        {/* Row 2: Category & Payer Filter Chips */}
+        {/* Category & Payer Filter Chips */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-slate-800/60">
-          {/* Category Chips (Horizontally Scrollable) */}
           <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0 scrollbar-none">
             <button
               type="button"
@@ -380,8 +412,20 @@ export function ExpensesList({
             ))}
           </div>
 
-          {/* Payer Dropdown Filter */}
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            {activeMemberId && (
+              <button
+                type="button"
+                onClick={() => setOnlyMine((prev) => !prev)}
+                className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                  onlyMine
+                    ? "bg-sky-500/20 text-sky-300 border border-sky-500/40"
+                    : "bg-slate-950 text-slate-400 hover:text-slate-200 border border-slate-800"
+                }`}
+              >
+                Only involving me
+              </button>
+            )}
             <span className="text-[11px] text-slate-400 flex items-center gap-1">
               <User className="w-3 h-3 text-slate-500" />
               <span>Payer:</span>
@@ -401,7 +445,6 @@ export function ExpensesList({
           </div>
         </div>
 
-        {/* Counter & Active Filter Reset Bar */}
         <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1">
           <div>
             <span>
@@ -449,73 +492,7 @@ export function ExpensesList({
           </button>
         </div>
       ) : (
-        <>
-          {/* Print-Only Formal Statement Header & Ledger Table */}
-          <div className="hidden print:block printable-area mb-6">
-            <div className="border-b-2 border-slate-900 pb-4 mb-4">
-              <div className="flex justify-between items-start">
-                <div>
-                  <h1 className="text-2xl font-black text-slate-950 tracking-tight">
-                    {groupName} • Expense Ledger
-                  </h1>
-                  <p className="text-xs text-slate-600 mt-1">
-                    Generated via SplitFlow • {new Date().toLocaleDateString("en-IN", { dateStyle: "long" })}
-                  </p>
-                </div>
-                <div className="text-right">
-                  <span className="text-[10px] uppercase font-bold text-slate-500">Total Spend</span>
-                  <div className="text-xl font-black text-slate-950 font-mono">
-                    ₹{totalFilteredAmount.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                  </div>
-                  <span className="text-xs text-slate-600">
-                    {filteredExpenses.length} {filteredExpenses.length === 1 ? "expense" : "expenses"}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="border-b-2 border-slate-900 text-slate-900 font-bold uppercase text-[10px]">
-                  <th className="py-2 px-1">Date</th>
-                  <th className="py-2 px-1">Expense</th>
-                  <th className="py-2 px-1">Category</th>
-                  <th className="py-2 px-1">Paid By</th>
-                  <th className="py-2 px-1">Split Between</th>
-                  <th className="py-2 px-1 text-right">Amount (₹)</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-300">
-                {filteredExpenses.map((exp) => (
-                  <tr key={`print-${exp.id}`} className="py-1">
-                    <td className="py-1.5 px-1 whitespace-nowrap text-slate-700">
-                      {new Date(exp.date).toLocaleDateString("en-IN", { month: "short", day: "numeric", year: "numeric" })}
-                    </td>
-                    <td className="py-1.5 px-1 font-semibold text-slate-900">{exp.title}</td>
-                    <td className="py-1.5 px-1 text-slate-700">{exp.category}</td>
-                    <td className="py-1.5 px-1 text-slate-800 font-medium">{exp.payer.name}</td>
-                    <td className="py-1.5 px-1 text-slate-600 text-[11px]">
-                      {exp.splits.map((s) => s.member.name).join(", ")}
-                    </td>
-                    <td className="py-1.5 px-1 text-right font-mono font-bold text-slate-900">
-                      ₹{exp.amount.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-              <tfoot>
-                <tr className="border-t-2 border-slate-900 font-bold">
-                  <td colSpan={5} className="py-2 px-1 text-right text-slate-900 uppercase">Total Spend:</td>
-                  <td className="py-2 px-1 text-right font-mono text-sm text-slate-900">
-                    ₹{totalFilteredAmount.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                  </td>
-                </tr>
-              </tfoot>
-            </table>
-          </div>
-
-          {/* Interactive Screen Cards View (Hidden during print) */}
-          <div className="space-y-3 print:hidden">
+        <div className="space-y-3 print:hidden">
           {filteredExpenses.map((exp) => {
             const isExpanded = expandedId === exp.id;
             const emoji = CATEGORY_EMOJIS[exp.category] || "📦";
@@ -525,18 +502,25 @@ export function ExpensesList({
               year: "numeric",
             });
 
+            const isMultiPayer = Boolean(exp.payers && exp.payers.length > 1);
+            const activeUserPaid = activeMemberId
+              ? isMultiPayer
+                ? exp.payers!.find((p) => p.memberId === activeMemberId)?.amountPaid
+                : exp.payerId === activeMemberId
+                ? exp.amount
+                : undefined
+              : undefined;
+
             return (
               <div
                 key={exp.id}
                 className="bg-slate-900/80 border border-slate-800/90 hover:border-slate-700/80 rounded-2xl overflow-hidden transition-all shadow-md"
               >
-                {/* Main Header Row */}
                 <div
                   onClick={() => toggleExpand(exp.id)}
                   className="p-3 sm:p-5 flex items-center justify-between gap-2.5 sm:gap-3 cursor-pointer select-none"
                 >
                   <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0 flex-1">
-                    {/* Category Avatar */}
                     <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-center text-lg sm:text-xl shrink-0 shadow-inner">
                       {emoji}
                     </div>
@@ -546,21 +530,33 @@ export function ExpensesList({
                         <h4 className="font-bold text-slate-100 text-sm sm:text-base truncate leading-snug">
                           {exp.title}
                         </h4>
-                        {activeMemberId && exp.payerId === activeMemberId && (
+                        {activeUserPaid !== undefined && (
                           <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shrink-0">
-                            You Paid
+                            You Paid{isMultiPayer ? ` ₹${activeUserPaid.toFixed(0)}` : ""}
                           </span>
                         )}
-                        {activeMemberId && exp.payerId !== activeMemberId && exp.splits.some((s) => s.memberId === activeMemberId) && (
-                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/30 shrink-0">
-                            Your share: ₹{exp.splits.find((s) => s.memberId === activeMemberId)?.amountOwed.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                          </span>
-                        )}
+                        {activeMemberId &&
+                          activeUserPaid === undefined &&
+                          exp.splits.some((s) => s.memberId === activeMemberId) && (
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/30 shrink-0">
+                              Your share: ₹
+                              {exp.splits
+                                .find((s) => s.memberId === activeMemberId)
+                                ?.amountOwed.toLocaleString("en-IN", {
+                                  minimumFractionDigits: 2,
+                                  maximumFractionDigits: 2,
+                                })}
+                            </span>
+                          )}
                       </div>
                       <div className="flex flex-wrap items-center gap-1 sm:gap-2 text-[11px] sm:text-xs text-slate-400 mt-0.5 sm:mt-1">
-                        <span className="flex items-center gap-1 text-emerald-400 font-medium bg-emerald-500/10 px-1.5 sm:px-2 py-0.5 rounded-md border border-emerald-500/20 truncate max-w-[120px] sm:max-w-none">
+                        <span className="flex items-center gap-1 text-emerald-400 font-medium bg-emerald-500/10 px-1.5 sm:px-2 py-0.5 rounded-md border border-emerald-500/20 truncate max-w-[160px] sm:max-w-none">
                           <User className="w-3 h-3 shrink-0" />
-                          <span className="truncate">Paid by {exp.payer.name}</span>
+                          <span className="truncate">
+                            {isMultiPayer
+                              ? `Paid by ${exp.payers!.length} people`
+                              : `Paid by ${exp.payer.name}`}
+                          </span>
                         </span>
                         <span className="flex items-center gap-1 text-slate-400">
                           <Calendar className="w-3 h-3 shrink-0" />
@@ -585,7 +581,10 @@ export function ExpensesList({
                         </span>
                       </div>
                       <span className="text-[10px] sm:text-[11px] text-slate-400">
-                        {exp.splits.length} {exp.splits.length === 1 ? "person" : "people"}
+                        {(() => {
+                          const count = exp.splits.filter((s) => s.amountOwed > 0).length || exp.splits.length;
+                          return `${count} ${count === 1 ? "person" : "people"}`;
+                        })()}
                       </span>
                     </div>
 
@@ -599,13 +598,52 @@ export function ExpensesList({
                   </div>
                 </div>
 
-                {/* Collapsible Details */}
                 {isExpanded && (
-                  <div className="px-3.5 sm:px-5 pb-4 pt-1.5 border-t border-slate-800/80 bg-slate-950/40 animate-in fade-in duration-150">
-                    <div className="flex items-center justify-between text-[11px] sm:text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2.5">
+                  <div className="px-3.5 sm:px-5 pb-4 pt-2 border-t border-slate-800/80 bg-slate-950/40 animate-in fade-in duration-150 space-y-3">
+                    {exp.notes && (
+                      <div className="flex items-start gap-2 text-xs text-slate-300 bg-slate-900/80 border border-slate-800 rounded-xl px-3 py-2">
+                        <FileText className="w-3.5 h-3.5 text-sky-400 shrink-0 mt-0.5" />
+                        <span>{exp.notes}</span>
+                      </div>
+                    )}
+
+                    {isMultiPayer && (
+                      <div>
+                        <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block mb-1.5">
+                          Paid By (Multi-Payer)
+                        </span>
+                        <div className="flex flex-wrap gap-2">
+                          {exp.payers!.map((p) => (
+                            <span
+                              key={p.id}
+                              className="text-xs px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 font-mono"
+                            >
+                              {p.member.name}: ₹{p.amountPaid.toFixed(2)}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between text-[11px] sm:text-xs font-semibold text-slate-400 uppercase tracking-wider">
                       <span>Split Breakdown</span>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-1.5">
+                        {onDuplicateExpense && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDuplicateExpense(exp);
+                            }}
+                            className="flex items-center gap-1 text-sky-400 hover:text-sky-300 hover:bg-sky-500/10 px-2 py-1 rounded-lg transition-colors border border-sky-500/20 text-xs font-medium"
+                            title="Duplicate this expense for a repeat bill"
+                          >
+                            <Copy className="w-3 h-3" />
+                            <span>Duplicate</span>
+                          </button>
+                        )}
+
                         {hasAdmin && !isAdmin ? (
                           <span className="flex items-center gap-1 text-[10px] sm:text-[11px] text-slate-500 font-normal px-2 py-0.5 rounded-lg bg-slate-900 border border-slate-800">
                             <Lock className="w-3 h-3 text-slate-500" />
@@ -665,8 +703,7 @@ export function ExpensesList({
               </div>
             );
           })}
-          </div>
-        </>
+        </div>
       )}
     </div>
   );

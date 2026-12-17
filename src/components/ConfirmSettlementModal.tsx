@@ -15,7 +15,7 @@ import {
 interface ConfirmSettlementModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onConfirm: (notes?: string) => Promise<void>;
+  onConfirm: (paidAmount: number, notes?: string) => Promise<void>;
   fromMemberName: string;
   toMemberName: string;
   amount: number;
@@ -35,15 +35,21 @@ export function ConfirmSettlementModal({
   hasAdmin = false,
   isAdmin = false,
 }: ConfirmSettlementModalProps) {
+  const [paidAmountStr, setPaidAmountStr] = useState(amount.toFixed(2));
   const [notes, setNotes] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   if (!isOpen) return null;
 
+  const parsedPaidAmount = parseFloat(paidAmountStr);
+  const isValidAmount = Number.isFinite(parsedPaidAmount) && parsedPaidAmount > 0;
+  const isPartial = isValidAmount && parsedPaidAmount < amount - 0.01;
+
   const handleConfirm = async () => {
+    if (!isValidAmount) return;
     try {
       setIsSubmitting(true);
-      await onConfirm(notes.trim() || undefined);
+      await onConfirm(Math.round(parsedPaidAmount * 100) / 100, notes.trim() || undefined);
       setNotes("");
       onClose();
     } catch {
@@ -59,7 +65,6 @@ export function ConfirmSettlementModal({
         className="relative w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl shadow-2xl p-5 sm:p-6 overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Decorative Top Accent Glow */}
         <div className="absolute top-0 left-1/2 -translate-x-1/2 w-48 h-1 bg-gradient-to-r from-transparent via-emerald-500 to-transparent" />
 
         {/* Modal Header */}
@@ -70,7 +75,7 @@ export function ConfirmSettlementModal({
             </div>
             <div>
               <h3 className="text-base font-bold text-white leading-tight">Confirm Settlement</h3>
-              <p className="text-[11px] text-slate-400">Verify and record payment to balances</p>
+              <p className="text-[11px] text-slate-400">Full or partial payment directly updates balances</p>
             </div>
           </div>
           <button
@@ -83,9 +88,8 @@ export function ConfirmSettlementModal({
         </div>
 
         {/* Central Payment Card */}
-        <div className="my-5 p-4 rounded-2xl bg-slate-950/70 border border-slate-800/80">
+        <div className="my-4 p-4 rounded-2xl bg-slate-950/70 border border-slate-800/80">
           <div className="flex items-center justify-between gap-3">
-            {/* Payer */}
             <div className="flex flex-col items-center flex-1">
               <div className="w-11 h-11 rounded-full bg-rose-500/10 border border-rose-500/30 flex items-center justify-center text-rose-400 font-bold text-sm shadow-inner mb-1.5">
                 {fromMemberName.charAt(0).toUpperCase()}
@@ -96,7 +100,6 @@ export function ConfirmSettlementModal({
               <span className="text-[10px] text-rose-400 font-medium">Payer</span>
             </div>
 
-            {/* Direction & Amount */}
             <div className="flex flex-col items-center px-2">
               <div className="flex items-center gap-1 text-[10px] uppercase font-bold text-slate-400 mb-0.5">
                 <span>pays</span>
@@ -104,11 +107,20 @@ export function ConfirmSettlementModal({
               </div>
               <div className="flex items-center text-xl sm:text-2xl font-black text-white">
                 <IndianRupee className="w-4 h-4 sm:w-5 sm:h-5 text-emerald-400 shrink-0" />
-                <span>{amount.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                <span>
+                  {(isValidAmount ? parsedPaidAmount : 0).toLocaleString("en-IN", {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  })}
+                </span>
               </div>
+              {isPartial && (
+                <span className="text-[10px] text-amber-400 font-semibold mt-0.5">
+                  Partial (₹{(amount - parsedPaidAmount).toFixed(2)} left)
+                </span>
+              )}
             </div>
 
-            {/* Payee */}
             <div className="flex flex-col items-center flex-1">
               <div className="w-11 h-11 rounded-full bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400 font-bold text-sm shadow-inner mb-1.5">
                 {toMemberName.charAt(0).toUpperCase()}
@@ -120,7 +132,6 @@ export function ConfirmSettlementModal({
             </div>
           </div>
 
-          {/* Payee UPI info if available */}
           {toUpiId && (
             <div className="mt-3 pt-3 border-t border-slate-800/60 flex items-center justify-center gap-1.5 text-xs text-slate-300">
               <Smartphone className="w-3.5 h-3.5 text-sky-400" />
@@ -130,6 +141,32 @@ export function ConfirmSettlementModal({
               </span>
             </div>
           )}
+        </div>
+
+        {/* Editable Amount (Supports Partial Settlements) */}
+        <div className="mb-3.5">
+          <div className="flex items-center justify-between mb-1.5">
+            <label className="text-xs font-medium text-slate-300">Amount Paid (₹)</label>
+            <button
+              type="button"
+              onClick={() => setPaidAmountStr(amount.toFixed(2))}
+              className="text-[11px] text-emerald-400 hover:underline font-mono"
+            >
+              Full: ₹{amount.toFixed(2)}
+            </button>
+          </div>
+          <div className="relative">
+            <span className="absolute left-3.5 top-2.5 text-emerald-400 font-bold text-sm">₹</span>
+            <input
+              type="number"
+              step="0.01"
+              min="0.01"
+              value={paidAmountStr}
+              onChange={(e) => setPaidAmountStr(e.target.value)}
+              disabled={isSubmitting}
+              className="w-full pl-8 pr-3.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 text-sm font-mono font-bold focus:outline-none focus:border-emerald-500/60"
+            />
+          </div>
         </div>
 
         {/* Optional Note Field */}
@@ -148,7 +185,6 @@ export function ConfirmSettlementModal({
           />
         </div>
 
-        {/* Admin note notice if group has admin and user is non-admin */}
         {hasAdmin && !isAdmin && (
           <div className="mb-4 p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 flex items-start gap-2.5">
             <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
@@ -171,7 +207,7 @@ export function ConfirmSettlementModal({
           <button
             type="button"
             onClick={handleConfirm}
-            disabled={isSubmitting}
+            disabled={isSubmitting || !isValidAmount}
             className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-slate-950 text-xs font-bold transition-all shadow-lg shadow-emerald-500/20 active:scale-95 flex items-center justify-center gap-1.5 disabled:opacity-50"
           >
             {isSubmitting ? (
@@ -182,7 +218,7 @@ export function ConfirmSettlementModal({
             ) : (
               <>
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>Yes, Mark Settled</span>
+                <span>{isPartial ? "Record Partial" : "Yes, Mark Settled"}</span>
               </>
             )}
           </button>

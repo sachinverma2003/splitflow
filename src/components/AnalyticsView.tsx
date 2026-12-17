@@ -8,13 +8,11 @@ import {
   TrendingUp,
   Receipt,
   CheckCircle2,
-  Clock,
-  Sparkles,
   Award,
   Calendar,
   Layers,
 } from "lucide-react";
-import { MemberBalance, SimplifiedTransaction } from "@/lib/settlement-engine";
+import { MemberBalance, SimplifiedTransaction, formatLocalDateKey } from "@/lib/settlement-engine";
 
 interface Member {
   id: string;
@@ -69,7 +67,8 @@ const CATEGORY_COLORS: Record<string, { bg: string; text: string; bar: string; e
   Food: { bg: "bg-amber-500/10", text: "text-amber-400", bar: "bg-amber-500", emoji: "🍽️" },
   Travel: { bg: "bg-sky-500/10", text: "text-sky-400", bar: "bg-sky-500", emoji: "🚕" },
   Stay: { bg: "bg-purple-500/10", text: "text-purple-400", bar: "bg-purple-500", emoji: "🏨" },
-  Drinks: { bg: "bg-rose-500/10", text: "text-rose-400", bar: "bg-rose-500", emoji: "🍹" },
+  Drinks: { bg: "bg-rose-500/10", text: "text-rose-400", bar: "bg-rose-500", emoji: "🍸" },
+  Activities: { bg: "bg-teal-500/10", text: "text-teal-400", bar: "bg-teal-500", emoji: "🏖️" },
   Shopping: { bg: "bg-pink-500/10", text: "text-pink-400", bar: "bg-pink-500", emoji: "🛍️" },
   Entertainment: { bg: "bg-indigo-500/10", text: "text-indigo-400", bar: "bg-indigo-500", emoji: "🎟️" },
   General: { bg: "bg-emerald-500/10", text: "text-emerald-400", bar: "bg-emerald-500", emoji: "📦" },
@@ -82,7 +81,6 @@ export function AnalyticsView({
   expenses,
   settlements,
   simplifiedTransactions,
-  netBalances,
   totalSpend,
 }: AnalyticsViewProps) {
   // 1. Calculations: Total Settled vs Remaining Unsettled
@@ -163,14 +161,14 @@ export function AnalyticsView({
       .sort((a, b) => b.amountOwed - a.amountOwed);
   }, [members, expenses, totalSpend]);
 
-  // 6. Daily Timeline Breakdown
+  // 6. Daily Timeline Breakdown (Local timezone safe)
   const dailyTimeline = useMemo(() => {
     const map: Record<string, { total: number; count: number; date: Date }> = {};
     for (const exp of expenses) {
-      const dateObj = new Date(exp.date);
-      const key = dateObj.toISOString().slice(0, 10);
+      const key = formatLocalDateKey(exp.date);
+      if (!key) continue;
       if (!map[key]) {
-        map[key] = { total: 0, count: 0, date: dateObj };
+        map[key] = { total: 0, count: 0, date: new Date(`${key}T12:00:00`) };
       }
       map[key].total += exp.amount;
       map[key].count += 1;
@@ -228,7 +226,7 @@ export function AnalyticsView({
             <IndianRupee className="w-4 h-4 sm:w-5 sm:h-5 text-sky-400 shrink-0" />
             <span>{averageSpendPerMember.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
           </div>
-          <span className="text-[11px] text-slate-400 mt-1 block">Fair share per person</span>
+          <span className="text-[11px] text-slate-400 mt-1 block">Total spend ÷ {members.length} members</span>
         </div>
 
         {/* Settled vs Remaining */}
@@ -333,7 +331,7 @@ export function AnalyticsView({
             <span className="text-[10px] text-slate-400 font-mono">Paid Bills</span>
           </div>
 
-          <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
+          <div className="space-y-2.5">
             {payerLeaderboard.map((item, index) => {
               const rankEmoji = index === 0 ? "🥇" : index === 1 ? "🥈" : index === 2 ? "🥉" : null;
               return (
@@ -379,7 +377,7 @@ export function AnalyticsView({
             <span className="text-[10px] text-slate-400 font-mono">Splits Owed</span>
           </div>
 
-          <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
+          <div className="space-y-2.5">
             {consumerLeaderboard.map((item, index) => (
               <div
                 key={item.id}

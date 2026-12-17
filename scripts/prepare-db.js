@@ -1,5 +1,7 @@
+/* eslint-disable @typescript-eslint/no-require-imports */
 const fs = require("fs");
 const path = require("path");
+const { execSync } = require("child_process");
 
 const schemaPath = path.join(__dirname, "..", "prisma", "schema.prisma");
 let schema = fs.readFileSync(schemaPath, "utf8");
@@ -35,3 +37,16 @@ if (isPostgres) {
 
 fs.writeFileSync(schemaPath, schema);
 console.log("✔ Prisma schema prepared successfully.");
+
+const shouldPush = process.argv.includes("--push");
+if (shouldPush && process.env.VERCEL === "1" && isPostgres) {
+  const pushUrl =
+    process.env.DATABASE_URL_UNPOOLED ||
+    process.env.POSTGRES_URL_NON_POOLING ||
+    process.env.DATABASE_URL;
+  console.log("🔄 Syncing additive schema changes to PostgreSQL on Vercel...");
+  execSync("npx prisma db push --skip-generate", {
+    stdio: "inherit",
+    env: { ...process.env, DATABASE_URL: pushUrl },
+  });
+}

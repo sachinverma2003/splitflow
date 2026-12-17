@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import { X, Edit2, Trash2 } from "lucide-react";
 import { useToast } from "./Toast";
+import { getAdminHeaders } from "@/lib/admin-client";
 
 interface Member {
   id: string;
@@ -27,20 +28,12 @@ export function EditMemberModal({
   member,
   onMemberUpdated,
 }: EditMemberModalProps) {
-  const [name, setName] = useState("");
-  const [upiId, setUpiId] = useState("");
-  const [phone, setPhone] = useState("");
+  const [name, setName] = useState(member?.name || "");
+  const [upiId, setUpiId] = useState(member?.upiId || "");
+  const [phone, setPhone] = useState(member?.phone || "");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const { toast } = useToast();
-
-  useEffect(() => {
-    if (member) {
-      setName(member.name || "");
-      setUpiId(member.upiId || "");
-      setPhone(member.phone || "");
-    }
-  }, [member]);
 
   if (!isOpen || !member) return null;
 
@@ -88,6 +81,7 @@ export function EditMemberModal({
       setIsDeleting(true);
       const res = await fetch(`/api/groups/${groupSlug}/members/${member.id}`, {
         method: "DELETE",
+        headers: getAdminHeaders(groupSlug),
       });
 
       const data = await res.json();

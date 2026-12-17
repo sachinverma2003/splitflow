@@ -36,10 +36,11 @@ model Member {
   group       Group         @relation(fields: [groupId], references: [id], onDelete: Cascade)
   
   // Relations
-  paidExpenses Expense[]    @relation("ExpensePayer")
-  expenseSplits ExpenseSplit[]
-  settlementsAsPayer Settlement[] @relation("SettlementPayer")
-  settlementsAsPayee Settlement[] @relation("SettlementPayee")
+  paidExpenses      Expense[]      @relation("ExpensePayer")
+  multiPaidExpenses ExpensePayer[]
+  expenseSplits     ExpenseSplit[]
+  settlementsAsPayer Settlement[]  @relation("SettlementPayer")
+  settlementsAsPayee Settlement[]  @relation("SettlementPayee")
 
   createdAt   DateTime      @default(now())
   updatedAt   DateTime      @updatedAt
@@ -54,6 +55,7 @@ model Expense {
   category    String         @default("General")
   date        DateTime       @default(now())
   splitType   String         @default("EQUAL") // EQUAL, EXACT, PERCENTAGE, SHARES
+  notes       String?
   
   groupId     String
   group       Group          @relation(fields: [groupId], references: [id], onDelete: Cascade)
@@ -61,9 +63,21 @@ model Expense {
   payerId     String
   payer       Member         @relation("ExpensePayer", fields: [payerId], references: [id], onDelete: Cascade)
   
+  payers      ExpensePayer[]
   splits      ExpenseSplit[]
   createdAt   DateTime       @default(now())
   updatedAt   DateTime       @updatedAt
+}
+
+model ExpensePayer {
+  id         String  @id @default(cuid())
+  expenseId  String
+  expense    Expense @relation(fields: [expenseId], references: [id], onDelete: Cascade)
+  memberId   String
+  member     Member  @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  amountPaid Float
+
+  @@unique([expenseId, memberId])
 }
 
 model ExpenseSplit {

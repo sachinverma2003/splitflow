@@ -57,7 +57,7 @@ export function SettlementCard({
     }
   };
 
-  const handleMarkSettled = async (customNote?: string) => {
+  const handleMarkSettled = async (paidAmount: number, customNote?: string) => {
     try {
       setIsSettling(true);
 
@@ -73,13 +73,14 @@ export function SettlementCard({
         body: JSON.stringify({
           payerId: transaction.fromMemberId,
           payeeId: transaction.toMemberId,
-          amount: transaction.amount,
+          amount: paidAmount,
           notes: finalNotes,
         }),
       });
 
       if (!res.ok) {
-        throw new Error("Failed to record settlement");
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || "Failed to record settlement");
       }
 
       // Trigger Confetti Celebration!
@@ -95,7 +96,7 @@ export function SettlementCard({
       }
 
       toast(
-        `Settled! ₹${transaction.amount} from ${transaction.fromMemberName} to ${transaction.toMemberName}`,
+        `Settled! ₹${paidAmount.toFixed(2)} from ${transaction.fromMemberName} to ${transaction.toMemberName}`,
         "success"
       );
       onSettled();
@@ -127,7 +128,17 @@ export function SettlementCard({
 
     text += `\n\nView group ledger:\n👉 ${shareUrl}`;
 
-    const waUrl = `https://wa.me/?text=${encodeURIComponent(text)}`;
+    let phonePrefix = "";
+    if (transaction.fromPhone) {
+      const digits = transaction.fromPhone.replace(/\D/g, "");
+      if (digits.length === 10) {
+        phonePrefix = `91${digits}`;
+      } else if (digits.length > 10) {
+        phonePrefix = digits;
+      }
+    }
+
+    const waUrl = `https://wa.me/${phonePrefix}?text=${encodeURIComponent(text)}`;
     window.open(waUrl, "_blank");
   };
 
@@ -303,17 +314,20 @@ export function SettlementCard({
       )}
 
       {/* Confirm Settlement Modal */}
-      <ConfirmSettlementModal
-        isOpen={showConfirmModal}
-        onClose={() => setShowConfirmModal(false)}
-        onConfirm={handleMarkSettled}
-        fromMemberName={transaction.fromMemberName}
-        toMemberName={transaction.toMemberName}
-        amount={transaction.amount}
-        toUpiId={transaction.toUpiId}
-        hasAdmin={hasAdmin}
-        isAdmin={isAdmin}
-      />
+      {showConfirmModal && (
+        <ConfirmSettlementModal
+          key={`${transaction.id}-${transaction.amount}`}
+          isOpen={showConfirmModal}
+          onClose={() => setShowConfirmModal(false)}
+          onConfirm={handleMarkSettled}
+          fromMemberName={transaction.fromMemberName}
+          toMemberName={transaction.toMemberName}
+          amount={transaction.amount}
+          toUpiId={transaction.toUpiId}
+          hasAdmin={hasAdmin}
+          isAdmin={isAdmin}
+        />
+      )}
     </div>
   );
 }

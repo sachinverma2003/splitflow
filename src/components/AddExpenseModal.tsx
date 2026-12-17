@@ -1,19 +1,17 @@
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useMemo } from "react";
 import {
   X,
   Receipt,
-  Users,
   Check,
   Percent,
   Divide,
-  Hash,
   Scale,
   IndianRupee,
-  Calendar,
   Sparkles,
-  AlertCircle,
+  Users,
+  FileText,
 } from "lucide-react";
 import { SplitType, calculateSplits } from "@/lib/settlement-engine";
 import { useToast } from "./Toast";
@@ -26,11 +24,25 @@ interface Member {
   isVirtual: boolean;
 }
 
+export interface ExpenseDraft {
+  id?: string;
+  title: string;
+  amount: number;
+  category: string;
+  payerId: string;
+  payers?: { memberId: string; amountPaid: number }[];
+  splitType: SplitType;
+  notes?: string | null;
+  splits?: { memberId: string; amountOwed: number; shareValue?: number | null }[];
+}
+
 interface AddExpenseModalProps {
   isOpen: boolean;
   onClose: () => void;
   groupSlug: string;
   members: Member[];
+  activeMemberId?: string | null;
+  initialDraft?: ExpenseDraft | null;
   onExpenseAdded: () => void;
 }
 
@@ -49,50 +61,114 @@ export function AddExpenseModal({
   onClose,
   groupSlug,
   members,
+  activeMemberId = null,
+  initialDraft = null,
   onExpenseAdded,
 }: AddExpenseModalProps) {
-  const [title, setTitle] = useState("");
-  const [amountStr, setAmountStr] = useState("");
-  const [category, setCategory] = useState("Food");
-  const [payerId, setPayerId] = useState(members[0]?.id || "");
-  const [splitType, setSplitType] = useState<SplitType>("EQUAL");
+  const defaultPayer =
+    initialDraft?.payerId && members.some((m) => m.id === initialDraft.payerId)
+      ? initialDraft.payerId
+      : activeMemberId && members.some((m) => m.id === activeMemberId)
+      ? activeMemberId
+      : members[0]?.id || "";
 
-  // Selected participants for equal split or map of share values
-  const [selectedMemberIds, setSelectedMemberIds] = useState<string[]>([]);
-  const [customValues, setCustomValues] = useState<Record<string, string>>({});
-  const [date, setDate] = useState(() => new Date().toISOString().split("T")[0]);
+  const [title, setTitle] = useState(initialDraft?.title || "");
+  const [amountStr, setAmountStr] = useState(
+    initialDraft?.amount ? initialDraft.amount.toString() : ""
+  );
+  const [category, setCategory] = useState(initialDraft?.category || "Food");
+  const [notes, setNotes] = useState(initialDraft?.notes || "");
+  const [payerId, setPayerId] = useState(defaultPayer);
+  const [isMultiPayer, setIsMultiPayer] = useState(
+    Boolean(initialDraft?.payers && initialDraft.payers.length > 1)
+  );
+  const [multiPayerValues, setMultiPayerValues] = useState<Record<string, string>>(() => {
+    const init: Record<string, string> = {};
+    if (initialDraft?.payers && initialDraft.payers.length > 0) {
+      initialDraft.payers.forEach((p) => {
+        init[p.memberId] = p.amountPaid.toString();
+      });
+    }
+    return init;
+  });
+
+  const [splitType, setSplitType] = useState<SplitType>(initialDraft?.splitType || "EQUAL");
+
+  const [selectedMemberIds, setSelectedMemberIds] = useState<string[]>(() => {
+    if (initialDraft?.splits && initialDraft.splits.length > 0) {
+      const positiveIds = initialDraft.splits
+        .filter((s) => s.amountOwed > 0)
+        .map((s) => s.memberId)
+        .filter((id) => members.some((m) => m.id === id));
+      if (positiveIds.length > 0) return positiveIds;
+      const allSplitIds = initialDraft.splits
+        .map((s) => s.memberId)
+        .filter((id) => members.some((m) => m.id === id));
+      if (allSplitIds.length > 0) return allSplitIds;
+    }
+    return members.map((m) => m.id);
+  });
+
+  const [exactValues, setExactValues] = useState<Record<string, string>>(() => {
+    const init: Record<string, string> = {};
+    if (initialDraft?.splitType === "EXACT" && initialDraft.splits) {
+      initialDraft.splits.forEach((s) => {
+        init[s.memberId] = s.amountOwed.toString();
+      });
+    }
+    return init;
+  });
+
+  const [pctValues, setPctValues] = useState<Record<string, string>>(() => {
+    const init: Record<string, string> = {};
+    if (initialDraft?.splitType === "PERCENTAGE" && initialDraft.splits) {
+      initialDraft.splits.forEach((s) => {
+        init[s.memberId] = (s.shareValue ?? 0).toString();
+      });
+    }
+    return init;
+  });
+
+  const [shareValues, setShareValues] = useState<Record<string, string>>(() => {
+    const init: Record<string, string> = {};
+    members.forEach((m) => {
+      init[m.id] = "1";
+    });
+    if (initialDraft?.splits && initialDraft.splits.length > 0) {
+      members.forEach((m) => {
+        const found = initialDraft.splits?.find((s) => s.memberId === m.id);
+        if (initialDraft.splitType === "SHARES") {
+          init[m.id] = found ? (found.shareValue ?? 0).toString() : "0";
+        } else {
+          init[m.id] = found && found.amountOwed > 0 ? "1" : "0";
+        }
+      });
+    }
+    return init;
+  });
+
+  const [date, setDate] = useState(() => {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+  });
   const [isSubmitting, setIsSubmitting] = useState(false);
   const { toast } = useToast();
 
-  // Reset state on open or members change
-  useEffect(() => {
-    if (members.length > 0) {
-      if (!payerId || !members.some((m) => m.id === payerId)) {
-        setPayerId(members[0].id);
-      }
-      setSelectedMemberIds(members.map((m) => m.id));
-      const initVals: Record<string, string> = {};
-      members.forEach((m) => {
-        initVals[m.id] = "1";
-      });
-      setCustomValues(initVals);
-    }
-  }, [members, isOpen]);
-
   const parsedAmount = useMemo(() => {
     const val = parseFloat(amountStr);
-    return isNaN(val) || val <= 0 ? 0 : val;
+    return Number.isNaN(val) || val <= 0 ? 0 : val;
   }, [amountStr]);
 
-  // Handle participant toggling for EQUAL mode
   const toggleMemberSelection = (id: string) => {
     setSelectedMemberIds((prev) => {
       if (prev.includes(id)) {
-        if (prev.length === 1) return prev; // Keep at least one
+        if (prev.length === 1) return prev;
         return prev.filter((mId) => mId !== id);
-      } else {
-        return [...prev, id];
       }
+      return [...prev, id];
     });
   };
 
@@ -100,45 +176,89 @@ export function AddExpenseModal({
     setSelectedMemberIds(members.map((m) => m.id));
   };
 
-  // Compute live preview of splits
+  const handleToggleMultiPayer = () => {
+    if (!isMultiPayer && parsedAmount > 0 && Object.keys(multiPayerValues).length === 0) {
+      setMultiPayerValues({ [payerId]: parsedAmount.toFixed(2) });
+    }
+    setIsMultiPayer((prev) => !prev);
+  };
+
+  const multiPayerList = useMemo(() => {
+    if (!isMultiPayer) return [];
+    return members
+      .map((m) => ({
+        memberId: m.id,
+        amountPaid: parseFloat(multiPayerValues[m.id] || "0") || 0,
+      }))
+      .filter((p) => p.amountPaid > 0);
+  }, [isMultiPayer, members, multiPayerValues]);
+
+  const multiPayerValidation = useMemo(() => {
+    if (!isMultiPayer) return { isValid: true, message: "" };
+    if (parsedAmount <= 0) return { isValid: false, message: "Enter total amount first" };
+    const sum = multiPayerList.reduce((acc, p) => acc + p.amountPaid, 0);
+    const diff = Math.round((parsedAmount - sum) * 100) / 100;
+    if (Math.abs(diff) > 0.05) {
+      return {
+        isValid: false,
+        message: diff > 0 ? `₹${diff.toFixed(2)} left to assign to payers` : `₹${Math.abs(diff).toFixed(2)} over total paid`,
+      };
+    }
+    if (multiPayerList.length === 0) {
+      return { isValid: false, message: "Enter payer amounts" };
+    }
+    return { isValid: true, message: `${multiPayerList.length} payers match total` };
+  }, [isMultiPayer, parsedAmount, multiPayerList]);
+
+  const effectivePrimaryPayerId = useMemo(() => {
+    if (isMultiPayer && multiPayerList.length > 0) {
+      return [...multiPayerList].sort((a, b) => b.amountPaid - a.amountPaid)[0].memberId;
+    }
+    return payerId;
+  }, [isMultiPayer, multiPayerList, payerId]);
+
   const previewSplits = useMemo(() => {
     if (parsedAmount <= 0) return [];
 
     if (splitType === "EQUAL") {
       const participants = selectedMemberIds.map((id) => ({ memberId: id }));
-      return calculateSplits(parsedAmount, "EQUAL", participants, payerId);
+      return calculateSplits(parsedAmount, "EQUAL", participants, effectivePrimaryPayerId);
     }
 
     if (splitType === "EXACT") {
       const participants = members.map((m) => ({
         memberId: m.id,
-        shareValue: parseFloat(customValues[m.id] || "0") || 0,
+        shareValue: Math.max(0, parseFloat(exactValues[m.id] || "0") || 0),
       }));
-      return calculateSplits(parsedAmount, "EXACT", participants, payerId);
+      return calculateSplits(parsedAmount, "EXACT", participants, effectivePrimaryPayerId);
     }
 
     if (splitType === "PERCENTAGE") {
       const participants = members.map((m) => ({
         memberId: m.id,
-        shareValue: parseFloat(customValues[m.id] || "0") || 0,
+        shareValue: Math.max(0, parseFloat(pctValues[m.id] || "0") || 0),
       }));
-      return calculateSplits(parsedAmount, "PERCENTAGE", participants, payerId);
+      return calculateSplits(parsedAmount, "PERCENTAGE", participants, effectivePrimaryPayerId);
     }
 
     if (splitType === "SHARES") {
-      const participants = members.map((m) => ({
-        memberId: m.id,
-        shareValue: Math.max(0, parseFloat(customValues[m.id] || "1") || 1),
-      }));
-      return calculateSplits(parsedAmount, "SHARES", participants, payerId);
+      const participants = members.map((m) => {
+        const raw = shareValues[m.id];
+        const parsed = raw !== undefined && raw !== "" ? parseFloat(raw) : 1;
+        return {
+          memberId: m.id,
+          shareValue: Number.isNaN(parsed) ? 0 : Math.max(0, parsed),
+        };
+      });
+      return calculateSplits(parsedAmount, "SHARES", participants, effectivePrimaryPayerId);
     }
 
     return [];
-  }, [parsedAmount, splitType, selectedMemberIds, customValues, members, payerId]);
+  }, [parsedAmount, splitType, selectedMemberIds, exactValues, pctValues, shareValues, members, effectivePrimaryPayerId]);
 
-  // Validation details
   const validationInfo = useMemo(() => {
     if (parsedAmount <= 0) return { isValid: false, message: "Enter an amount" };
+    if (!multiPayerValidation.isValid) return multiPayerValidation;
 
     if (splitType === "EQUAL") {
       if (selectedMemberIds.length === 0) {
@@ -161,7 +281,7 @@ export function AddExpenseModal({
 
     if (splitType === "PERCENTAGE") {
       const totalPct = members.reduce(
-        (sum, m) => sum + (parseFloat(customValues[m.id] || "0") || 0),
+        (sum, m) => sum + Math.max(0, parseFloat(pctValues[m.id] || "0") || 0),
         0
       );
       const diff = Math.round((100 - totalPct) * 100) / 100;
@@ -175,10 +295,11 @@ export function AddExpenseModal({
     }
 
     if (splitType === "SHARES") {
-      const totalShares = members.reduce(
-        (sum, m) => sum + (parseFloat(customValues[m.id] || "0") || 0),
-        0
-      );
+      const totalShares = members.reduce((sum, m) => {
+        const raw = shareValues[m.id];
+        const parsed = raw !== undefined && raw !== "" ? parseFloat(raw) : 1;
+        return sum + (Number.isNaN(parsed) ? 0 : Math.max(0, parsed));
+      }, 0);
       if (totalShares <= 0) {
         return { isValid: false, message: "Total shares must be greater than 0" };
       }
@@ -186,7 +307,7 @@ export function AddExpenseModal({
     }
 
     return { isValid: true, message: "Valid" };
-  }, [parsedAmount, splitType, selectedMemberIds, previewSplits, members, customValues]);
+  }, [parsedAmount, multiPayerValidation, splitType, selectedMemberIds, previewSplits, members, pctValues, shareValues]);
 
   if (!isOpen) return null;
 
@@ -208,21 +329,25 @@ export function AddExpenseModal({
       return;
     }
 
+    const payload = {
+      title: title.trim(),
+      amount: parsedAmount,
+      category,
+      payerId: effectivePrimaryPayerId,
+      ...(isMultiPayer && multiPayerList.length > 1 ? { payers: multiPayerList } : {}),
+      splitType,
+      splits: previewSplits,
+      date: date ? `${date}T12:00:00` : new Date().toISOString(),
+      notes: notes.trim() || null,
+    };
+
     try {
       setIsSubmitting(true);
 
       const res = await fetch(`/api/groups/${groupSlug}/expenses`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title: title.trim(),
-          amount: parsedAmount,
-          category,
-          payerId,
-          splitType,
-          splits: previewSplits,
-          date,
-        }),
+        body: JSON.stringify(payload),
       });
 
       const data = await res.json();
@@ -230,12 +355,28 @@ export function AddExpenseModal({
         throw new Error(data.error || "Failed to log expense");
       }
 
-      toast(`Added "${title}" (₹${parsedAmount})`, "success");
-      setTitle("");
-      setAmountStr("");
+      toast(`Added "${title.trim()}" (₹${parsedAmount})`, "success");
       onExpenseAdded();
       onClose();
     } catch (err: unknown) {
+      const isNetworkFailure =
+        typeof navigator !== "undefined" && (!navigator.onLine || err instanceof TypeError);
+
+      if (isNetworkFailure && typeof window !== "undefined") {
+        try {
+          const queueKey = `splitflow_offline_queue_${groupSlug}`;
+          const existing = JSON.parse(localStorage.getItem(queueKey) || "[]");
+          existing.push({ ...payload, queuedAt: new Date().toISOString() });
+          localStorage.setItem(queueKey, JSON.stringify(existing));
+          toast("Offline: Expense saved locally & will sync when back online!", "info");
+          onExpenseAdded();
+          onClose();
+          return;
+        } catch {
+          // fall through to normal error toast
+        }
+      }
+
       const message = err instanceof Error ? err.message : "Error saving expense";
       toast(message, "error");
     } finally {
@@ -243,12 +384,9 @@ export function AddExpenseModal({
     }
   };
 
-  const payerName = members.find((m) => m.id === payerId)?.name || "Someone";
-
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
       <div className="relative w-full max-w-lg max-h-[94vh] sm:max-h-[88vh] rounded-t-3xl sm:rounded-2xl bg-slate-900 border border-slate-800 shadow-2xl flex flex-col overflow-hidden">
-        {/* Mobile Drag Pill */}
         <div className="w-12 h-1 bg-slate-700/80 rounded-full mx-auto mt-2.5 sm:hidden shrink-0" />
 
         {/* Sticky Header */}
@@ -258,8 +396,12 @@ export function AddExpenseModal({
               <Receipt className="w-5 h-5 sm:w-6 sm:h-6" />
             </div>
             <div>
-              <h3 className="text-base sm:text-xl font-bold text-slate-100">Add an Expense</h3>
-              <p className="text-[11px] sm:text-xs text-slate-400">Track bills, food, trips, and proxy payments</p>
+              <h3 className="text-base sm:text-xl font-bold text-slate-100">
+                {initialDraft ? "Duplicate Expense" : "Add an Expense"}
+              </h3>
+              <p className="text-[11px] sm:text-xs text-slate-400">
+                Track bills, stays, cabs, multi-payer & proxy payments
+              </p>
             </div>
           </div>
           <button
@@ -270,9 +412,7 @@ export function AddExpenseModal({
           </button>
         </div>
 
-        {/* Form wrapping scrollable content and sticky footer */}
         <form onSubmit={handleSubmit} className="flex flex-col flex-1 overflow-hidden min-h-0">
-          {/* Scrollable Body */}
           <div className="overflow-y-auto p-4 sm:p-6 space-y-4 flex-1 overscroll-contain">
             {/* Title & Category */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -283,7 +423,7 @@ export function AddExpenseModal({
                 <input
                   type="text"
                   required
-                  placeholder="e.g. Dinner, Villa Booking, Fuel"
+                  placeholder="e.g. Munnar Tea Estate Jeep, Varkala Cliff Dinner"
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
                   className="w-full px-3.5 py-2.5 bg-slate-950 border border-slate-800 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 rounded-xl text-sm text-slate-100 placeholder-slate-500 outline-none transition-all"
@@ -318,6 +458,7 @@ export function AddExpenseModal({
                   <input
                     type="number"
                     step="0.01"
+                    min="0.01"
                     required
                     placeholder="0.00"
                     value={amountStr}
@@ -328,41 +469,90 @@ export function AddExpenseModal({
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-300 mb-1.5">Date</label>
-                <div className="relative">
-                  <input
-                    type="date"
-                    value={date}
-                    onChange={(e) => setDate(e.target.value)}
-                    className="w-full px-3.5 py-2.5 bg-slate-950 border border-slate-800 focus:border-emerald-500 rounded-xl text-sm text-slate-200 outline-none transition-all"
-                  />
-                </div>
+                <input
+                  type="date"
+                  value={date}
+                  onChange={(e) => setDate(e.target.value)}
+                  className="w-full px-3.5 py-2.5 bg-slate-950 border border-slate-800 focus:border-emerald-500 rounded-xl text-sm text-slate-200 outline-none transition-all"
+                />
               </div>
             </div>
 
-            {/* Proxy Payment: "Paid by" dropdown */}
-            <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800">
-              <div className="flex items-center justify-between mb-1.5">
+            {/* Optional Note */}
+            <div>
+              <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-300 mb-1.5">
+                <FileText className="w-3.5 h-3.5 text-slate-400" />
+                <span>Notes / Bill Details <span className="text-slate-500 font-normal">(Optional)</span></span>
+              </label>
+              <input
+                type="text"
+                placeholder="e.g. Room #204 + breakfast, Driver Ramesh toll"
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                className="w-full px-3.5 py-2 bg-slate-950 border border-slate-800 focus:border-emerald-500 rounded-xl text-xs text-slate-200 placeholder-slate-500 outline-none transition-all"
+              />
+            </div>
+
+            {/* Paid by (Single or Multi-Payer) */}
+            <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2.5">
+              <div className="flex items-center justify-between">
                 <label className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
                   <span>Paid by</span>
                   <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 font-mono">
-                    Proxy payment supported
+                    {isMultiPayer ? "Multi-payer" : "Single payer"}
                   </span>
                 </label>
-                <span className="text-xs text-slate-400">
-                  Who put the cash/UPI?
-                </span>
+                <button
+                  type="button"
+                  onClick={handleToggleMultiPayer}
+                  className="flex items-center gap-1 text-[11px] font-semibold text-sky-400 hover:text-sky-300 hover:underline"
+                >
+                  <Users className="w-3 h-3" />
+                  <span>{isMultiPayer ? "Switch to 1 Payer" : "Split between 2+ payers"}</span>
+                </button>
               </div>
-              <select
-                value={payerId}
-                onChange={(e) => setPayerId(e.target.value)}
-                className="w-full px-3.5 py-2.5 bg-slate-900 border border-slate-800 focus:border-emerald-500 rounded-xl text-sm font-semibold text-slate-100 outline-none transition-all"
-              >
-                {members.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name} {m.upiId ? `• ${m.upiId}` : ""}
-                  </option>
-                ))}
-              </select>
+
+              {!isMultiPayer ? (
+                <select
+                  value={payerId}
+                  onChange={(e) => setPayerId(e.target.value)}
+                  className="w-full px-3.5 py-2.5 bg-slate-900 border border-slate-800 focus:border-emerald-500 rounded-xl text-sm font-semibold text-slate-100 outline-none transition-all"
+                >
+                  {members.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name} {m.upiId ? `• ${m.upiId}` : ""}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <div className="space-y-2 max-h-40 overflow-y-auto pr-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-slate-400">Enter how much each person paid upfront:</span>
+                    <span className={multiPayerValidation.isValid ? "text-emerald-400 font-medium" : "text-rose-400 font-medium"}>
+                      {multiPayerValidation.message}
+                    </span>
+                  </div>
+                  {members.map((m) => (
+                    <div key={m.id} className="flex items-center justify-between gap-3 text-xs">
+                      <span className="font-medium text-slate-300 truncate max-w-[150px]">{m.name}</span>
+                      <div className="relative w-32">
+                        <span className="absolute left-2.5 top-2 text-slate-500 font-bold">₹</span>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          placeholder="0.00"
+                          value={multiPayerValues[m.id] || ""}
+                          onChange={(e) =>
+                            setMultiPayerValues({ ...multiPayerValues, [m.id]: e.target.value })
+                          }
+                          className="w-full pl-6 pr-2 py-1.5 bg-slate-900 border border-slate-800 rounded-lg text-right font-mono text-slate-100 outline-none focus:border-emerald-500"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* Split Mode Selector */}
@@ -484,10 +674,11 @@ export function AddExpenseModal({
                         <input
                           type="number"
                           step="0.01"
+                          min="0"
                           placeholder="0.00"
-                          value={customValues[m.id] || ""}
+                          value={exactValues[m.id] ?? ""}
                           onChange={(e) =>
-                            setCustomValues({ ...customValues, [m.id]: e.target.value })
+                            setExactValues({ ...exactValues, [m.id]: e.target.value })
                           }
                           className="w-full pl-6 pr-2 py-1.5 bg-slate-900 border border-slate-800 rounded-lg text-right font-mono text-slate-100 outline-none focus:border-emerald-500"
                         />
@@ -508,11 +699,12 @@ export function AddExpenseModal({
                       <div className="relative w-28">
                         <input
                           type="number"
-                          step="1"
+                          step="0.1"
+                          min="0"
                           placeholder="0"
-                          value={customValues[m.id] || ""}
+                          value={pctValues[m.id] ?? ""}
                           onChange={(e) =>
-                            setCustomValues({ ...customValues, [m.id]: e.target.value })
+                            setPctValues({ ...pctValues, [m.id]: e.target.value })
                           }
                           className="w-full pr-6 pl-2 py-1.5 bg-slate-900 border border-slate-800 rounded-lg text-right font-mono text-slate-100 outline-none focus:border-emerald-500"
                         />
@@ -526,7 +718,7 @@ export function AddExpenseModal({
               {splitType === "SHARES" && (
                 <div className="space-y-2">
                   <p className="text-xs text-slate-400 mb-2">
-                    Enter relative units (e.g. 2 shares for someone drinking, 1 share for food):
+                    Enter relative units (0 = excluded, 1 = normal, 2 = double):
                   </p>
                   {members.map((m) => (
                     <div key={m.id} className="flex items-center justify-between gap-3 text-xs">
@@ -535,11 +727,11 @@ export function AddExpenseModal({
                         <input
                           type="number"
                           min="0"
-                          step="1"
+                          step="0.5"
                           placeholder="1"
-                          value={customValues[m.id] ?? "1"}
+                          value={shareValues[m.id] ?? "1"}
                           onChange={(e) =>
-                            setCustomValues({ ...customValues, [m.id]: e.target.value })
+                            setShareValues({ ...shareValues, [m.id]: e.target.value })
                           }
                           className="w-full px-2 py-1.5 bg-slate-900 border border-slate-800 rounded-lg text-right font-mono text-slate-100 outline-none focus:border-emerald-500"
                         />

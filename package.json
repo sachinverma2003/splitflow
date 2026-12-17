@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev --webpack",
-    "build": "node scripts/prepare-db.js && prisma generate && next build --webpack",
+    "build": "node scripts/prepare-db.js --push && prisma generate && next build --webpack",
     "db:push": "prisma db push",
     "start": "next start",
     "lint": "eslint",

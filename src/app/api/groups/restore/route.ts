@@ -10,7 +10,6 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Invalid backup data" }, { status: 400 });
     }
 
-    // Check if group already exists
     const existing = await prisma.group.findUnique({
       where: { slug: group.slug },
     });
@@ -19,83 +18,98 @@ export async function POST(req: Request) {
       return NextResponse.json({ success: true, message: "Group already exists", slug: existing.slug });
     }
 
-    // 1. Create group
-    const newGroup = await prisma.group.create({
-      data: {
-        ...(group.id ? { id: group.id } : {}),
-        name: group.name,
-        slug: group.slug,
-        currency: group.currency || "INR",
-      },
+    const result = await prisma.$transaction(async (tx) => {
+      const newGroup = await tx.group.create({
+        data: {
+          name: group.name,
+          slug: group.slug,
+          currency: group.currency || "INR",
+        },
+      });
+
+      const memberIdMap: Record<string, string> = {};
+      if (Array.isArray(members) && members.length > 0) {
+        for (const m of members) {
+          const createdMember = await tx.member.create({
+            data: {
+              name: m.name,
+              upiId: m.upiId || null,
+              phone: m.phone || null,
+              isVirtual: m.isVirtual ?? true,
+              groupId: newGroup.id,
+            },
+          });
+          memberIdMap[m.id] = createdMember.id;
+        }
+      }
+
+      if (Array.isArray(expenses) && expenses.length > 0) {
+        for (const e of expenses) {
+          const resolvedPayerId = memberIdMap[e.payerId];
+          if (!resolvedPayerId) continue;
+
+          const validSplits = (e.splits || []).filter(
+            (s: { memberId: string }) => Boolean(memberIdMap[s.memberId])
+          );
+          const validPayers = (e.payers || []).filter(
+            (p: { memberId: string }) => Boolean(memberIdMap[p.memberId])
+          );
+
+          await tx.expense.create({
+            data: {
+              title: e.title,
+              amount: e.amount,
+              category: e.category || "General",
+              date: new Date(e.date || Date.now()),
+              splitType: e.splitType || "EQUAL",
+              notes: e.notes || null,
+              groupId: newGroup.id,
+              payerId: resolvedPayerId,
+              ...(validPayers.length > 1
+                ? {
+                    payers: {
+                      create: validPayers.map((p: { memberId: string; amountPaid: number }) => ({
+                        memberId: memberIdMap[p.memberId],
+                        amountPaid: p.amountPaid,
+                      })),
+                    },
+                  }
+                : {}),
+              splits: {
+                create: validSplits.map((s: { memberId: string; amountOwed: number; shareValue?: number | null }) => ({
+                  memberId: memberIdMap[s.memberId],
+                  amountOwed: s.amountOwed,
+                  shareValue: s.shareValue ?? null,
+                })),
+              },
+            },
+          });
+        }
+      }
+
+      if (Array.isArray(settlements) && settlements.length > 0) {
+        for (const s of settlements) {
+          const payerId = memberIdMap[s.payerId];
+          const payeeId = memberIdMap[s.payeeId];
+          if (!payerId || !payeeId) continue;
+
+          await tx.settlement.create({
+            data: {
+              amount: s.amount,
+              payerId,
+              payeeId,
+              settledAt: new Date(s.settledAt || Date.now()),
+              notes: s.notes || null,
+              groupId: newGroup.id,
+            },
+          });
+        }
+      }
+
+      return newGroup;
     });
 
-    // 2. Create members
-    const memberIdMap: Record<string, string> = {};
-    if (Array.isArray(members) && members.length > 0) {
-      for (const m of members) {
-        const createdMember = await prisma.member.create({
-          data: {
-            ...(m.id ? { id: m.id } : {}),
-            name: m.name,
-            upiId: m.upiId || null,
-            phone: m.phone || null,
-            isVirtual: m.isVirtual ?? true,
-            groupId: newGroup.id,
-          },
-        });
-        memberIdMap[m.id] = createdMember.id;
-      }
-    }
-
-    // 3. Create expenses and splits
-    if (Array.isArray(expenses) && expenses.length > 0) {
-      for (const e of expenses) {
-        const resolvedPayerId = memberIdMap[e.payerId] || e.payerId;
-        const validSplits = (e.splits || []).filter((s: { memberId: string }) => memberIdMap[s.memberId] || s.memberId);
-
-        await prisma.expense.create({
-          data: {
-            ...(e.id ? { id: e.id } : {}),
-            title: e.title,
-            amount: e.amount,
-            category: e.category || "General",
-            date: new Date(e.date || Date.now()),
-            splitType: e.splitType || "EQUAL",
-            groupId: newGroup.id,
-            payerId: resolvedPayerId,
-            splits: {
-              create: validSplits.map((s: { memberId: string; amountOwed: number; shareValue?: number | null }) => ({
-                memberId: memberIdMap[s.memberId] || s.memberId,
-                amountOwed: s.amountOwed,
-                shareValue: s.shareValue ?? null,
-              })),
-            },
-          },
-        });
-      }
-    }
-
-    // 4. Create settlements
-    if (Array.isArray(settlements) && settlements.length > 0) {
-      for (const s of settlements) {
-        const payerId = memberIdMap[s.payerId] || s.payerId;
-        const payeeId = memberIdMap[s.payeeId] || s.payeeId;
-
-        await prisma.settlement.create({
-          data: {
-            ...(s.id ? { id: s.id } : {}),
-            amount: s.amount,
-            payerId,
-            payeeId,
-            settledAt: new Date(s.settledAt || Date.now()),
-            notes: s.notes || null,
-            groupId: newGroup.id,
-          },
-        });
-      }
-    }
-
-    return NextResponse.json({ success: true, restored: true, slug: newGroup.slug });
+    return NextResponse.json({ success: true, restored: true, slug: result.slug });
   } catch (error) {
     console.error("Error restoring group from client backup:", error);
     return NextResponse.json({ error: "Failed to restore group" }, { status: 500 });

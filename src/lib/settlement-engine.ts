@@ -20,6 +20,7 @@ export interface SimplifiedTransaction {
   id: string;
   fromMemberId: string;
   fromMemberName: string;
+  fromPhone?: string | null;
   toMemberId: string;
   toMemberName: string;
   toUpiId?: string | null;
@@ -54,7 +55,12 @@ export interface CalculatedSplit {
  */
 export function calculateNetBalances(
   members: { id: string; name: string; upiId?: string | null; phone?: string | null; isVirtual?: boolean }[],
-  expenses: { payerId: string; amount: number; splits: { memberId: string; amountOwed: number }[] }[],
+  expenses: {
+    payerId: string;
+    amount: number;
+    payers?: { memberId: string; amountPaid: number }[];
+    splits: { memberId: string; amountOwed: number }[];
+  }[],
   settlements: { payerId: string; payeeId: string; amount: number }[] = []
 ): MemberBalance[] {
   const memberMap = new Map<string, {
@@ -77,9 +83,18 @@ export function calculateNetBalances(
 
   // 1. Process Expenses
   for (const exp of expenses) {
-    const payerData = memberMap.get(exp.payerId);
-    if (payerData) {
-      payerData.expensesPaid = payerData.expensesPaid.plus(new Decimal(exp.amount));
+    if (exp.payers && exp.payers.length > 0) {
+      for (const p of exp.payers) {
+        const payerData = memberMap.get(p.memberId);
+        if (payerData) {
+          payerData.expensesPaid = payerData.expensesPaid.plus(new Decimal(p.amountPaid));
+        }
+      }
+    } else {
+      const payerData = memberMap.get(exp.payerId);
+      if (payerData) {
+        payerData.expensesPaid = payerData.expensesPaid.plus(new Decimal(exp.amount));
+      }
     }
 
     // Safeguard: If an expense has 0 splits recorded, allocate equally among members to guarantee zero-sum balance
@@ -194,6 +209,7 @@ export function simplifyDebts(
           id: `custom-${route.id}`,
           fromMemberId: debtor.memberId,
           fromMemberName: debtor.name,
+          fromPhone: debtor.phone,
           toMemberId: creditor.memberId,
           toMemberName: creditor.name,
           toUpiId: creditor.upiId,
@@ -252,6 +268,7 @@ export function simplifyDebts(
         id: `tx-${txIndex++}-${topDebtor.memberId}-${topCreditor.memberId}`,
         fromMemberId: topDebtor.memberId,
         fromMemberName: topDebtor.name,
+        fromPhone: topDebtor.phone,
         toMemberId: topCreditor.memberId,
         toMemberName: topCreditor.name,
         toUpiId: topCreditor.upiId,
@@ -329,7 +346,10 @@ export function calculateSplits(
 
     case "EXACT": {
       for (const p of participants) {
-        const val = new Decimal(p.shareValue || 0).toDecimalPlaces(2);
+        const raw = p.shareValue !== undefined && p.shareValue !== null && !Number.isNaN(p.shareValue)
+          ? Math.max(0, p.shareValue)
+          : 0;
+        const val = new Decimal(raw).toDecimalPlaces(2);
         results.push({
           memberId: p.memberId,
           amountOwed: val.toNumber(),
@@ -344,16 +364,21 @@ export function calculateSplits(
       const shares: { memberId: string; amount: Decimal; pct: number }[] = [];
 
       for (const p of participants) {
-        const pct = new Decimal(p.shareValue || 0);
+        const rawPct = p.shareValue !== undefined && p.shareValue !== null && !Number.isNaN(p.shareValue)
+          ? Math.max(0, p.shareValue)
+          : 0;
+        const pct = new Decimal(rawPct);
         const amount = total.times(pct).dividedBy(100).toDecimalPlaces(2, Decimal.ROUND_DOWN);
         allocatedTotal = allocatedTotal.plus(amount);
         shares.push({ memberId: p.memberId, amount, pct: pct.toNumber() });
       }
 
       const remainder = total.minus(allocatedTotal);
-      const targetId = participants.some((p) => p.memberId === payerId)
-        ? payerId
-        : participants[0].memberId;
+      const nonZeroShares = shares.filter((s) => s.pct > 0);
+      const targetId =
+        nonZeroShares.find((s) => s.memberId === payerId)?.memberId ??
+        nonZeroShares[0]?.memberId ??
+        participants[0].memberId;
 
       for (const s of shares) {
         let finalAmt = s.amount;
@@ -370,29 +395,46 @@ export function calculateSplits(
     }
 
     case "SHARES": {
+      const normalized = participants.map((p) => ({
+        memberId: p.memberId,
+        share:
+          p.shareValue !== undefined && p.shareValue !== null && !Number.isNaN(p.shareValue)
+            ? Math.max(0, p.shareValue)
+            : 1,
+      }));
+
       let totalShares = new Decimal(0);
-      for (const p of participants) {
-        totalShares = totalShares.plus(new Decimal(p.shareValue || 1));
+      for (const p of normalized) {
+        totalShares = totalShares.plus(new Decimal(p.share));
       }
 
       if (totalShares.isZero()) {
-        totalShares = new Decimal(participants.length);
+        for (const p of normalized) {
+          results.push({
+            memberId: p.memberId,
+            amountOwed: 0,
+            shareValue: 0,
+          });
+        }
+        break;
       }
 
       let allocatedTotal = new Decimal(0);
       const sharesList: { memberId: string; amount: Decimal; share: number }[] = [];
 
-      for (const p of participants) {
-        const shareCount = new Decimal(p.shareValue || 1);
+      for (const p of normalized) {
+        const shareCount = new Decimal(p.share);
         const amount = total.times(shareCount).dividedBy(totalShares).toDecimalPlaces(2, Decimal.ROUND_DOWN);
         allocatedTotal = allocatedTotal.plus(amount);
         sharesList.push({ memberId: p.memberId, amount, share: shareCount.toNumber() });
       }
 
       const remainder = total.minus(allocatedTotal);
-      const targetId = participants.some((p) => p.memberId === payerId)
-        ? payerId
-        : participants[0].memberId;
+      const nonZeroShares = sharesList.filter((s) => s.share > 0);
+      const targetId =
+        nonZeroShares.find((s) => s.memberId === payerId)?.memberId ??
+        nonZeroShares[0]?.memberId ??
+        participants[0].memberId;
 
       for (const s of sharesList) {
         let finalAmt = s.amount;
@@ -479,4 +521,16 @@ export function generateWhatsAppSummary({
   lines.push(groupUrl);
 
   return lines.join("\n");
+}
+
+/**
+ * Formats a Date or ISO string to local YYYY-MM-DD without UTC midnight shift.
+ */
+export function formatLocalDateKey(dateInput: Date | string): string {
+  const d = typeof dateInput === "string" ? new Date(dateInput) : dateInput;
+  if (Number.isNaN(d.getTime())) return "";
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
 }

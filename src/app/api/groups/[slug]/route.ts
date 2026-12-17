@@ -18,6 +18,11 @@ export async function GET(
         expenses: {
           include: {
             payer: true,
+            payers: {
+              include: {
+                member: true,
+              },
+            },
             splits: {
               include: {
                 member: true,
@@ -52,6 +57,10 @@ export async function GET(
     const expensesData = group.expenses.map((e) => ({
       payerId: e.payerId,
       amount: e.amount,
+      payers: e.payers.map((p) => ({
+        memberId: p.memberId,
+        amountPaid: p.amountPaid,
+      })),
       splits: e.splits.map((s) => ({
         memberId: s.memberId,
         amountOwed: s.amountOwed,
@@ -80,8 +89,8 @@ export async function GET(
     // Compute Simplified Min-Cash-Flow Transactions with Admin custom routes
     const simplifiedTransactions = simplifyDebts(netBalances, group.name, customRoutes);
 
-    // Compute Total Spend
-    const totalSpend = group.expenses.reduce((sum, e) => sum + e.amount, 0);
+    // Compute Total Spend (rounded to 2 decimal places)
+    const totalSpend = Math.round(group.expenses.reduce((sum, e) => sum + e.amount, 0) * 100) / 100;
 
     return NextResponse.json({
       group: {

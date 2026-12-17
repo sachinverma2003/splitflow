@@ -7,7 +7,6 @@ import {
   Users,
   Scale,
   Plus,
-  Share2,
   QrCode,
   MessageCircle,
   IndianRupee,
@@ -24,14 +23,15 @@ import {
   BarChart3,
   UserCheck,
   ChevronDown,
+  WifiOff,
 } from "lucide-react";
 import { ToastProvider, useToast } from "@/components/Toast";
-import { ExpensesList } from "@/components/ExpensesList";
+import { ExpensesList, Expense } from "@/components/ExpensesList";
 import { BalancesView } from "@/components/BalancesView";
 import { MembersView } from "@/components/MembersView";
 import { SettlementsHistoryView } from "@/components/SettlementsHistoryView";
 import { AnalyticsView } from "@/components/AnalyticsView";
-import { AddExpenseModal } from "@/components/AddExpenseModal";
+import { AddExpenseModal, ExpenseDraft } from "@/components/AddExpenseModal";
 import { EditExpenseModal } from "@/components/EditExpenseModal";
 import { AddMemberModal } from "@/components/AddMemberModal";
 import { EditMemberModal } from "@/components/EditMemberModal";
@@ -39,7 +39,7 @@ import { GroupQRModal } from "@/components/GroupQRModal";
 import { WhatsAppShareModal } from "@/components/WhatsAppShareModal";
 import { AdminModal } from "@/components/AdminModal";
 import { CustomRouteModal } from "@/components/CustomRouteModal";
-import { MemberBalance, SimplifiedTransaction } from "@/lib/settlement-engine";
+import { MemberBalance, SimplifiedTransaction, SplitType } from "@/lib/settlement-engine";
 import { getAdminHeaders } from "@/lib/admin-client";
 
 interface Member {
@@ -48,30 +48,6 @@ interface Member {
   upiId?: string | null;
   phone?: string | null;
   isVirtual: boolean;
-}
-
-interface Expense {
-  id: string;
-  title: string;
-  amount: number;
-  category: string;
-  date: string;
-  splitType: string;
-  payerId: string;
-  payer: {
-    id: string;
-    name: string;
-  };
-  splits: {
-    id: string;
-    memberId: string;
-    amountOwed: number;
-    shareValue?: number | null;
-    member: {
-      id: string;
-      name: string;
-    };
-  }[];
 }
 
 interface Settlement {
@@ -123,16 +99,27 @@ export default function GroupPage({
 function GroupDashboard({ slug }: { slug: string }) {
   const [data, setData] = useState<GroupData | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [lastSyncedTime, setLastSyncedTime] = useState<string>("");
+  const [offlineCount, setOfflineCount] = useState(0);
   const [activeTab, setActiveTab] = useState<"expenses" | "balances" | "members" | "history" | "analytics">("balances");
   const [activeMemberId, setActiveMemberId] = useState<string | null>(null);
+  const [originUrl, setOriginUrl] = useState("");
+  const { toast } = useToast();
 
   useEffect(() => {
-    if (typeof window !== "undefined") {
+    const timer = setTimeout(() => {
       const saved = localStorage.getItem(`splitflow_member_${slug}`);
-      if (saved) {
-        setActiveMemberId(saved);
+      if (saved) setActiveMemberId(saved);
+      setOriginUrl(window.location.origin);
+      try {
+        const q = JSON.parse(localStorage.getItem(`splitflow_offline_queue_${slug}`) || "[]");
+        setOfflineCount(Array.isArray(q) ? q.length : 0);
+      } catch {
+        setOfflineCount(0);
       }
-    }
+    }, 0);
+    return () => clearTimeout(timer);
   }, [slug]);
 
   const handleSelectActiveMember = (memberId: string | null) => {
@@ -148,6 +135,7 @@ function GroupDashboard({ slug }: { slug: string }) {
 
   // Modals state
   const [isAddExpenseOpen, setIsAddExpenseOpen] = useState(false);
+  const [duplicateDraft, setDuplicateDraft] = useState<ExpenseDraft | null>(null);
   const [isAddMemberOpen, setIsAddMemberOpen] = useState(false);
   const [isGroupQROpen, setIsGroupQROpen] = useState(false);
   const [isWhatsAppOpen, setIsWhatsAppOpen] = useState(false);
@@ -167,15 +155,6 @@ function GroupDashboard({ slug }: { slug: string }) {
     adminMemberName: null,
   });
 
-  const [originUrl, setOriginUrl] = useState("");
-  const { toast } = useToast();
-
-  useEffect(() => {
-    if (typeof window !== "undefined") {
-      setOriginUrl(window.location.origin);
-    }
-  }, []);
-
   const fetchAdminStatus = useCallback(async () => {
     try {
       const res = await fetch(`/api/groups/${slug}/admin`, {
@@ -190,68 +169,128 @@ function GroupDashboard({ slug }: { slug: string }) {
     }
   }, [slug]);
 
-  const fetchGroup = useCallback(async () => {
+  const flushOfflineQueue = useCallback(async (): Promise<number> => {
+    if (typeof window === "undefined" || !navigator.onLine) return 0;
+    const queueKey = `splitflow_offline_queue_${slug}`;
+    let queue: Record<string, unknown>[] = [];
     try {
-      const res = await fetch(`/api/groups/${slug}`);
-      if (!res.ok) {
-        // Check for local client backup to auto-restore if server container was recycled
-        if (typeof window !== "undefined") {
-          const backupRaw = localStorage.getItem(`splitflow_backup_${slug}`);
-          if (backupRaw) {
-            try {
-              const backupData = JSON.parse(backupRaw);
-              const restoreRes = await fetch("/api/groups/restore", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(backupData),
-              });
-              if (restoreRes.ok) {
-                // Successfully auto-restored! Re-fetch from server
-                const retryRes = await fetch(`/api/groups/${slug}`);
-                if (retryRes.ok) {
-                  const retryJson = await retryRes.json();
-                  setData(retryJson);
-                  toast("Group ledger restored & synchronized!", "success");
-                  return;
+      queue = JSON.parse(localStorage.getItem(queueKey) || "[]");
+    } catch {
+      return 0;
+    }
+    if (!Array.isArray(queue) || queue.length === 0) {
+      setOfflineCount(0);
+      return 0;
+    }
+
+    const remaining: Record<string, unknown>[] = [];
+    let synced = 0;
+
+    for (const item of queue) {
+      try {
+        const res = await fetch(`/api/groups/${slug}/expenses`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(item),
+        });
+        if (res.ok || (res.status >= 400 && res.status < 500)) {
+          if (res.ok) synced++;
+        } else {
+          remaining.push(item);
+        }
+      } catch {
+        remaining.push(item);
+      }
+    }
+
+    localStorage.setItem(queueKey, JSON.stringify(remaining));
+    setOfflineCount(remaining.length);
+    if (synced > 0) {
+      toast(`Synced ${synced} offline expense${synced > 1 ? "s" : ""}!`, "success");
+    }
+    return synced;
+  }, [slug, toast]);
+
+  const fetchGroup = useCallback(
+    async (silent = false) => {
+      try {
+        if (!silent) setIsRefreshing(true);
+
+        try {
+          const q = JSON.parse(localStorage.getItem(`splitflow_offline_queue_${slug}`) || "[]");
+          setOfflineCount(Array.isArray(q) ? q.length : 0);
+        } catch {
+          // ignore
+        }
+
+        await flushOfflineQueue();
+
+        const res = await fetch(`/api/groups/${slug}`, { cache: "no-store" });
+        if (!res.ok) {
+          // Only trigger auto-restore when the group truly doesn't exist (404), not on transient 500 errors
+          if (res.status === 404 && typeof window !== "undefined") {
+            const backupRaw = localStorage.getItem(`splitflow_backup_${slug}`);
+            if (backupRaw) {
+              try {
+                const backupData = JSON.parse(backupRaw);
+                const restoreRes = await fetch("/api/groups/restore", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify(backupData),
+                });
+                if (restoreRes.ok) {
+                  const retryRes = await fetch(`/api/groups/${slug}`, { cache: "no-store" });
+                  if (retryRes.ok) {
+                    const retryJson = await retryRes.json();
+                    setData(retryJson);
+                    toast("Group ledger restored & synchronized!", "success");
+                    return;
+                  }
                 }
+              } catch (restoreErr) {
+                console.error("Auto-restore failed:", restoreErr);
               }
-            } catch (restoreErr) {
-              console.error("Auto-restore failed:", restoreErr);
             }
           }
+          throw new Error(res.status === 404 ? "Group not found" : "Error refreshing group");
         }
-        throw new Error("Group not found");
-      }
-      const json = await res.json();
-      setData(json);
+        const json = await res.json();
+        setData(json);
+        setLastSyncedTime(
+          new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })
+        );
 
-      // Automatically backup group data to localStorage
-      if (typeof window !== "undefined" && json?.group?.slug) {
-        try {
-          localStorage.setItem(`splitflow_backup_${json.group.slug}`, JSON.stringify(json));
+        if (typeof window !== "undefined" && json?.group?.slug) {
+          try {
+            localStorage.setItem(`splitflow_backup_${json.group.slug}`, JSON.stringify(json));
 
-          const raw = localStorage.getItem("splitflow_recent_groups");
-          const existing = raw ? JSON.parse(raw) : [];
-          const filtered = existing.filter((g: { slug: string }) => g.slug !== json.group.slug);
-          filtered.unshift({
-            slug: json.group.slug,
-            name: json.group.name,
-            currency: json.group.currency || "INR",
-            membersCount: json.members?.length || 0,
-            lastVisited: new Date().toISOString(),
-          });
-          localStorage.setItem("splitflow_recent_groups", JSON.stringify(filtered.slice(0, 10)));
-        } catch {
-          // ignore localStorage restrictions if private browsing
+            const raw = localStorage.getItem("splitflow_recent_groups");
+            const existing = raw ? JSON.parse(raw) : [];
+            const filtered = existing.filter((g: { slug: string }) => g.slug !== json.group.slug);
+            filtered.unshift({
+              slug: json.group.slug,
+              name: json.group.name,
+              currency: json.group.currency || "INR",
+              membersCount: json.members?.length || 0,
+              lastVisited: new Date().toISOString(),
+            });
+            localStorage.setItem("splitflow_recent_groups", JSON.stringify(filtered.slice(0, 10)));
+          } catch {
+            // ignore localStorage restrictions
+          }
         }
+      } catch (err: unknown) {
+        if (!silent) {
+          const message = err instanceof Error ? err.message : "Error loading group";
+          toast(message, "error");
+        }
+      } finally {
+        setIsLoading(false);
+        setIsRefreshing(false);
       }
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : "Error loading group";
-      toast(message, "error");
-    } finally {
-      setIsLoading(false);
-    }
-  }, [slug, toast]);
+    },
+    [slug, toast, flushOfflineQueue]
+  );
 
   const handleCopyLink = () => {
     if (!originUrl) return;
@@ -262,10 +301,76 @@ function GroupDashboard({ slug }: { slug: string }) {
     setTimeout(() => setCopiedLink(false), 2000);
   };
 
+  const handleDuplicateExpense = (exp: Expense) => {
+    setDuplicateDraft({
+      id: exp.id,
+      title: exp.title,
+      amount: exp.amount,
+      category: exp.category,
+      payerId: exp.payerId,
+      payers: exp.payers?.map((p) => ({ memberId: p.memberId, amountPaid: p.amountPaid })),
+      splitType: (exp.splitType as SplitType) || "EQUAL",
+      notes: exp.notes,
+      splits: exp.splits.map((s) => ({
+        memberId: s.memberId,
+        amountOwed: s.amountOwed,
+        shareValue: s.shareValue,
+      })),
+    });
+    setIsAddExpenseOpen(true);
+  };
+
   useEffect(() => {
-    fetchGroup();
-    fetchAdminStatus();
+    const timer = setTimeout(() => {
+      fetchGroup();
+      fetchAdminStatus();
+    }, 0);
+    return () => clearTimeout(timer);
   }, [fetchGroup, fetchAdminStatus]);
+
+  // Live Trip Auto-Sync: refresh on reconnect, tab focus, and every 20s when idle
+  useEffect(() => {
+    const anyModalOpen =
+      isAddExpenseOpen ||
+      isAddMemberOpen ||
+      Boolean(editingExpense) ||
+      Boolean(editingMember) ||
+      isAdminModalOpen ||
+      isCustomRouteModalOpen;
+
+    const handleOnline = () => {
+      fetchGroup(true);
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible" && !anyModalOpen) {
+        fetchGroup(true);
+      }
+    };
+
+    window.addEventListener("online", handleOnline);
+    document.addEventListener("visibilitychange", handleVisibility);
+
+    const interval = setInterval(() => {
+      if (document.visibilityState === "visible" && !anyModalOpen && navigator.onLine) {
+        fetchGroup(true);
+      }
+    }, 20000);
+
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      document.removeEventListener("visibilitychange", handleVisibility);
+      clearInterval(interval);
+    };
+  }, [
+    fetchGroup,
+    isAddExpenseOpen,
+    isAddMemberOpen,
+    editingExpense,
+    editingMember,
+    isAdminModalOpen,
+    isCustomRouteModalOpen,
+  ]);
 
   const groupUrl = `${originUrl}/g/${slug}`;
 
@@ -331,13 +436,34 @@ function GroupDashboard({ slug }: { slug: string }) {
               </div>
               <p className="text-[11px] sm:text-xs text-slate-400 truncate">
                 {members.length} members • {expenses.length} expenses
+                {lastSyncedTime && (
+                  <span className="hidden sm:inline text-slate-500"> • Synced {lastSyncedTime}</span>
+                )}
               </p>
             </div>
           </div>
 
           {/* Action CTAs */}
           <div className="flex items-center gap-1 sm:gap-2 shrink-0">
-            {/* Admin Badge / Trigger Button */}
+            {offlineCount > 0 && (
+              <span
+                className="flex items-center gap-1 px-2 py-1 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px] font-bold"
+                title="Queued offline expenses waiting to sync"
+              >
+                <WifiOff className="w-3 h-3" />
+                <span>{offlineCount}</span>
+              </span>
+            )}
+
+            <button
+              onClick={() => fetchGroup(false)}
+              disabled={isRefreshing}
+              className="p-1.5 sm:p-2 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white rounded-xl transition-colors border border-slate-700/60 shrink-0"
+              title="Sync latest trip expenses"
+            >
+              <RefreshCw className={`w-4 h-4 ${isRefreshing ? "animate-spin text-emerald-400" : ""}`} />
+            </button>
+
             <button
               onClick={() => setIsAdminModalOpen(true)}
               className={`flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl text-xs font-semibold transition-all border shrink-0 ${
@@ -376,7 +502,6 @@ function GroupDashboard({ slug }: { slug: string }) {
               )}
             </button>
 
-            {/* WhatsApp Share */}
             <button
               onClick={() => setIsWhatsAppOpen(true)}
               className="flex items-center gap-1 px-2 sm:px-3 py-1.5 sm:py-2 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 text-emerald-400 rounded-xl text-xs font-semibold transition-colors shrink-0"
@@ -386,7 +511,6 @@ function GroupDashboard({ slug }: { slug: string }) {
               <span className="hidden sm:inline">WhatsApp</span>
             </button>
 
-            {/* Copy Link */}
             <button
               onClick={handleCopyLink}
               className="p-1.5 sm:p-2 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white rounded-xl transition-colors border border-slate-700/60 shrink-0"
@@ -395,7 +519,6 @@ function GroupDashboard({ slug }: { slug: string }) {
               {copiedLink ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
             </button>
 
-            {/* QR Invite (Desktop) */}
             <button
               onClick={() => setIsGroupQROpen(true)}
               className="hidden sm:flex p-2 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white rounded-xl transition-colors border border-slate-700/60 shrink-0"
@@ -404,9 +527,11 @@ function GroupDashboard({ slug }: { slug: string }) {
               <QrCode className="w-4 h-4" />
             </button>
 
-            {/* Desktop Add Expense Button */}
             <button
-              onClick={() => setIsAddExpenseOpen(true)}
+              onClick={() => {
+                setDuplicateDraft(null);
+                setIsAddExpenseOpen(true);
+              }}
               className="hidden sm:flex items-center gap-1.5 px-4 py-2 bg-emerald-500 hover:bg-emerald-600 active:scale-95 text-slate-950 font-bold rounded-xl text-xs transition-all shadow-md shadow-emerald-500/20 shrink-0"
             >
               <Plus className="w-4 h-4" />
@@ -417,7 +542,7 @@ function GroupDashboard({ slug }: { slug: string }) {
       </header>
 
       {/* Personalized Member Persona Switcher Bar */}
-      <div className="bg-slate-900/60 border-b border-slate-800/80 px-3 sm:px-4 py-2">
+      <div className="bg-slate-900/60 border-b border-slate-800/80 px-3 sm:px-4 py-2 no-print">
         <div className="max-w-6xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-2">
             <span className="text-slate-400 font-medium flex items-center gap-1.5 shrink-0">
@@ -441,41 +566,45 @@ function GroupDashboard({ slug }: { slug: string }) {
             </div>
           </div>
 
-          {/* Quick Active Member Net Status Banner */}
-          {activeMemberId && data.netBalances.find((b) => b.memberId === activeMemberId) && (() => {
-            const b = data.netBalances.find((item) => item.memberId === activeMemberId)!;
-            return (
-              <div className="flex items-center gap-2 self-start sm:self-auto">
-                {b.netBalance > 0.01 ? (
-                  <div className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 font-bold text-xs">
-                    <span>You get back</span>
-                    <span className="font-mono text-emerald-400">
-                      ₹{b.netBalance.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                    </span>
-                  </div>
-                ) : b.netBalance < -0.01 ? (
-                  <div className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 font-bold text-xs">
-                    <span>You owe</span>
-                    <span className="font-mono text-rose-400">
-                      ₹{Math.abs(b.netBalance).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                    </span>
-                  </div>
-                ) : (
-                  <div className="flex items-center gap-1 px-2.5 py-0.5 rounded-xl bg-slate-800 text-slate-300 font-medium text-xs">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>You are all settled up!</span>
-                  </div>
-                )}
-              </div>
-            );
-          })()}
+          {activeMemberId &&
+            data.netBalances.find((b) => b.memberId === activeMemberId) &&
+            (() => {
+              const b = data.netBalances.find((item) => item.memberId === activeMemberId)!;
+              return (
+                <div className="flex items-center gap-2 self-start sm:self-auto">
+                  {b.netBalance > 0.01 ? (
+                    <div className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 font-bold text-xs">
+                      <span>You get back</span>
+                      <span className="font-mono text-emerald-400">
+                        ₹{b.netBalance.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </span>
+                    </div>
+                  ) : b.netBalance < -0.01 ? (
+                    <div className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 font-bold text-xs">
+                      <span>You owe</span>
+                      <span className="font-mono text-rose-400">
+                        ₹
+                        {Math.abs(b.netBalance).toLocaleString("en-IN", {
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 2,
+                        })}
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-1 px-2.5 py-0.5 rounded-xl bg-slate-800 text-slate-300 font-medium text-xs">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>You are all settled up!</span>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
         </div>
       </div>
 
       {/* Hero Group Overview Banner */}
-      <div className="bg-slate-950/60 border-b border-slate-800/60 py-3 sm:py-6">
+      <div className="bg-slate-950/60 border-b border-slate-800/60 py-3 sm:py-6 no-print">
         <div className="max-w-6xl mx-auto px-3 sm:px-4">
-          {/* Mobile Sleek Compact Hero Card */}
           <div className="sm:hidden bg-gradient-to-br from-slate-900 via-slate-900 to-slate-950 border border-slate-800 rounded-2xl p-3.5 shadow-lg">
             <div className="flex items-center justify-between gap-3">
               <div>
@@ -516,9 +645,7 @@ function GroupDashboard({ slug }: { slug: string }) {
             </div>
           </div>
 
-          {/* Desktop 4-Card Grid */}
           <div className="hidden sm:grid sm:grid-cols-4 gap-3 sm:gap-4">
-            {/* Total Spend */}
             <div className="bg-slate-900/60 border border-slate-800/80 rounded-2xl p-4">
               <span className="text-xs text-slate-400 font-medium">Total Group Spend</span>
               <div className="flex items-center text-xl sm:text-2xl font-black text-white mt-1">
@@ -527,7 +654,6 @@ function GroupDashboard({ slug }: { slug: string }) {
               </div>
             </div>
 
-            {/* Simplification Status */}
             <div className="bg-slate-900/60 border border-slate-800/80 rounded-2xl p-4">
               <span className="text-xs text-slate-400 font-medium">Pending Settlements</span>
               <div className="text-xl sm:text-2xl font-black text-white mt-1 flex items-center gap-1.5">
@@ -536,12 +662,13 @@ function GroupDashboard({ slug }: { slug: string }) {
                     <CheckCircle2 className="w-5 h-5" /> All Settled
                   </span>
                 ) : (
-                  <span>{simplifiedTransactions.length} simplified {simplifiedTransactions.length === 1 ? "step" : "steps"}</span>
+                  <span>
+                    {simplifiedTransactions.length} simplified {simplifiedTransactions.length === 1 ? "step" : "steps"}
+                  </span>
                 )}
               </div>
             </div>
 
-            {/* Members Count */}
             <div className="bg-slate-900/60 border border-slate-800/80 rounded-2xl p-4">
               <span className="text-xs text-slate-400 font-medium">Group Members</span>
               <div className="text-xl sm:text-2xl font-black text-white mt-1">
@@ -549,7 +676,6 @@ function GroupDashboard({ slug }: { slug: string }) {
               </div>
             </div>
 
-            {/* Quick Invite Link */}
             <div className="bg-slate-900/60 border border-slate-800/80 rounded-2xl p-4 flex flex-col justify-between">
               <span className="text-xs text-slate-400 font-medium">Instant Ledger Link</span>
               <button
@@ -568,8 +694,7 @@ function GroupDashboard({ slug }: { slug: string }) {
       </div>
 
       {/* Main Content Area */}
-      <main className="max-w-6xl w-full mx-auto px-3 sm:px-4 py-4 sm:py-6 flex-1 pb-28 sm:pb-8">
-        {/* Navigation Tabs */}
+      <main className="max-w-6xl w-full mx-auto px-3 sm:px-4 py-4 sm:py-6 flex-1 pb-28 sm:pb-8 print:hidden">
         <div className="flex items-center gap-1 sm:gap-2 p-1 sm:p-1.5 bg-slate-900/90 border border-slate-800 rounded-2xl mb-4 sm:mb-6 max-w-xl overflow-x-auto no-scrollbar">
           <button
             onClick={() => setActiveTab("balances")}
@@ -585,9 +710,7 @@ function GroupDashboard({ slug }: { slug: string }) {
             {simplifiedTransactions.length > 0 && (
               <span
                 className={`ml-1 px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
-                  activeTab === "balances"
-                    ? "bg-slate-950 text-emerald-400"
-                    : "bg-emerald-500/20 text-emerald-400"
+                  activeTab === "balances" ? "bg-slate-950 text-emerald-400" : "bg-emerald-500/20 text-emerald-400"
                 }`}
               >
                 {simplifiedTransactions.length}
@@ -607,9 +730,7 @@ function GroupDashboard({ slug }: { slug: string }) {
             <span>Expenses</span>
             <span
               className={`ml-1 px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
-                activeTab === "expenses"
-                  ? "bg-slate-950 text-emerald-400"
-                  : "bg-slate-800 text-slate-300"
+                activeTab === "expenses" ? "bg-slate-950 text-emerald-400" : "bg-slate-800 text-slate-300"
               }`}
             >
               {expenses.length}
@@ -628,9 +749,7 @@ function GroupDashboard({ slug }: { slug: string }) {
             <span>Members</span>
             <span
               className={`ml-1 px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
-                activeTab === "members"
-                  ? "bg-slate-950 text-emerald-400"
-                  : "bg-slate-800 text-slate-300"
+                activeTab === "members" ? "bg-slate-950 text-emerald-400" : "bg-slate-800 text-slate-300"
               }`}
             >
               {members.length}
@@ -650,9 +769,7 @@ function GroupDashboard({ slug }: { slug: string }) {
             {settlements.length > 0 && (
               <span
                 className={`ml-1 px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
-                  activeTab === "history"
-                    ? "bg-slate-950 text-emerald-400"
-                    : "bg-slate-800 text-slate-300"
+                  activeTab === "history" ? "bg-slate-950 text-emerald-400" : "bg-slate-800 text-slate-300"
                 }`}
               >
                 {settlements.length}
@@ -673,7 +790,6 @@ function GroupDashboard({ slug }: { slug: string }) {
           </button>
         </div>
 
-        {/* Tab Content */}
         {activeTab === "balances" && (
           <BalancesView
             netBalances={netBalances}
@@ -695,10 +811,14 @@ function GroupDashboard({ slug }: { slug: string }) {
             groupSlug={group.slug}
             groupName={group.name}
             onExpenseDeleted={fetchGroup}
-            onOpenAddExpense={() => setIsAddExpenseOpen(true)}
+            onOpenAddExpense={() => {
+              setDuplicateDraft(null);
+              setIsAddExpenseOpen(true);
+            }}
             hasAdmin={adminStatus.hasAdmin}
             isAdmin={adminStatus.isAdminLoggedIn}
             onOpenEditExpense={(exp) => setEditingExpense(exp)}
+            onDuplicateExpense={handleDuplicateExpense}
             activeMemberId={activeMemberId}
           />
         )}
@@ -733,10 +853,101 @@ function GroupDashboard({ slug }: { slug: string }) {
         )}
       </main>
 
+      {/* Unified Printable Trip Report (Works from ANY tab on Ctrl+P / Print) */}
+      <div className="hidden print:block printable-area p-4">
+        <div className="border-b-2 border-slate-900 pb-4 mb-4 flex justify-between items-start">
+          <div>
+            <h1 className="text-2xl font-black text-slate-950">{group.name} — Trip Settlement & Expense Report</h1>
+            <p className="text-xs text-slate-600 mt-1">
+              Generated via SplitFlow • {new Date().toLocaleDateString("en-IN", { dateStyle: "long" })}
+            </p>
+          </div>
+          <div className="text-right">
+            <span className="text-[10px] uppercase font-bold text-slate-500">Total Group Spend</span>
+            <div className="text-xl font-black font-mono">
+              ₹{totalSpend.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            </div>
+            <span className="text-xs text-slate-600">
+              {members.length} members • {expenses.length} expenses
+            </span>
+          </div>
+        </div>
+
+        <h2 className="text-sm font-bold uppercase mb-2">Settlement Plan</h2>
+        <table className="w-full text-left border-collapse text-xs mb-6">
+          <thead>
+            <tr className="border-b border-slate-900 font-bold">
+              <th className="py-1.5 px-1">From</th>
+              <th className="py-1.5 px-1">To</th>
+              <th className="py-1.5 px-1">UPI ID</th>
+              <th className="py-1.5 px-1 text-right">Amount (₹)</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-300">
+            {simplifiedTransactions.length === 0 ? (
+              <tr>
+                <td colSpan={4} className="py-2 px-1">All settled up!</td>
+              </tr>
+            ) : (
+              simplifiedTransactions.map((tx) => (
+                <tr key={`print-tx-${tx.id}`}>
+                  <td className="py-1.5 px-1 font-semibold">{tx.fromMemberName}</td>
+                  <td className="py-1.5 px-1 font-semibold">{tx.toMemberName}</td>
+                  <td className="py-1.5 px-1 font-mono">{tx.toUpiId || "-"}</td>
+                  <td className="py-1.5 px-1 text-right font-mono font-bold">
+                    ₹{tx.amount.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+
+        <h2 className="text-sm font-bold uppercase mb-2">Expense Ledger</h2>
+        <table className="w-full text-left border-collapse text-xs">
+          <thead>
+            <tr className="border-b-2 border-slate-900 font-bold uppercase text-[10px]">
+              <th className="py-2 px-1">Date</th>
+              <th className="py-2 px-1">Expense</th>
+              <th className="py-2 px-1">Category</th>
+              <th className="py-2 px-1">Paid By</th>
+              <th className="py-2 px-1">Split Between</th>
+              <th className="py-2 px-1 text-right">Amount (₹)</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-300">
+            {expenses.map((exp) => (
+              <tr key={`print-exp-${exp.id}`}>
+                <td className="py-1.5 px-1 whitespace-nowrap">
+                  {new Date(exp.date).toLocaleDateString("en-IN", { month: "short", day: "numeric", year: "numeric" })}
+                </td>
+                <td className="py-1.5 px-1 font-semibold">
+                  {exp.title}
+                  {exp.notes ? ` (${exp.notes})` : ""}
+                </td>
+                <td className="py-1.5 px-1">{exp.category}</td>
+                <td className="py-1.5 px-1">
+                  {exp.payers && exp.payers.length > 1
+                    ? exp.payers.map((p) => `${p.member.name} ₹${p.amountPaid.toFixed(0)}`).join(", ")
+                    : exp.payer.name}
+                </td>
+                <td className="py-1.5 px-1 text-[11px]">{exp.splits.map((s) => s.member.name).join(", ")}</td>
+                <td className="py-1.5 px-1 text-right font-mono font-bold">
+                  ₹{exp.amount.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
       {/* Floating CTA for Mobile */}
-      <div className="sm:hidden fixed bottom-5 right-5 z-30 pb-safe">
+      <div className="sm:hidden fixed bottom-5 right-5 z-30 pb-safe no-print">
         <button
-          onClick={() => setIsAddExpenseOpen(true)}
+          onClick={() => {
+            setDuplicateDraft(null);
+            setIsAddExpenseOpen(true);
+          }}
           className="flex items-center gap-2 px-4 py-3.5 rounded-full bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-black text-xs transition-all shadow-2xl shadow-emerald-500/50 active:scale-95 border border-emerald-400/40"
         >
           <Plus className="w-4 h-4 stroke-[2.5]" />
@@ -745,16 +956,25 @@ function GroupDashboard({ slug }: { slug: string }) {
       </div>
 
       {/* Modals */}
-      <AddExpenseModal
-        isOpen={isAddExpenseOpen}
-        onClose={() => setIsAddExpenseOpen(false)}
-        groupSlug={group.slug}
-        members={members}
-        onExpenseAdded={fetchGroup}
-      />
+      {isAddExpenseOpen && (
+        <AddExpenseModal
+          key={duplicateDraft ? `dup-${duplicateDraft.id}` : "new-expense"}
+          isOpen={isAddExpenseOpen}
+          onClose={() => {
+            setIsAddExpenseOpen(false);
+            setDuplicateDraft(null);
+          }}
+          groupSlug={group.slug}
+          members={members}
+          activeMemberId={activeMemberId}
+          initialDraft={duplicateDraft}
+          onExpenseAdded={fetchGroup}
+        />
+      )}
 
       {editingExpense && (
         <EditExpenseModal
+          key={editingExpense.id}
           isOpen={Boolean(editingExpense)}
           onClose={() => setEditingExpense(null)}
           groupSlug={group.slug}
@@ -785,13 +1005,16 @@ function GroupDashboard({ slug }: { slug: string }) {
         onMemberAdded={fetchGroup}
       />
 
-      <EditMemberModal
-        isOpen={Boolean(editingMember)}
-        onClose={() => setEditingMember(null)}
-        groupSlug={group.slug}
-        member={editingMember}
-        onMemberUpdated={fetchGroup}
-      />
+      {editingMember && (
+        <EditMemberModal
+          key={editingMember.id}
+          isOpen={Boolean(editingMember)}
+          onClose={() => setEditingMember(null)}
+          groupSlug={group.slug}
+          member={editingMember}
+          onMemberUpdated={fetchGroup}
+        />
+      )}
 
       <GroupQRModal
         isOpen={isGroupQROpen}

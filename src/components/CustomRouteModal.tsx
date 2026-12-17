@@ -252,7 +252,7 @@ export function CustomRouteModal({
             <div className="p-3 bg-slate-950/40 border border-slate-800 rounded-xl text-[11px] text-slate-400 flex items-start gap-2">
               <Sparkles className="w-4 h-4 text-purple-400 shrink-0 mt-0.5" />
               <span>
-                SplitFlow will pin this payment route first, and algorithmically recalculate all other group members' balances so nobody pays more than their fair share.
+                SplitFlow will pin this payment route first, and algorithmically recalculate all other group members&apos; balances so nobody pays more than their fair share.
               </span>
             </div>
 

@@ -17,13 +17,20 @@ export async function DELETE(
       return NextResponse.json({ error: "Group not found" }, { status: 404 });
     }
 
-    // Check admin permissions if group has an admin
     const adminStatus = await checkAdminStatus(req, slug);
     if (adminStatus.hasAdmin && !adminStatus.isAdminLoggedIn) {
       return NextResponse.json(
         { error: "Admin access required. Only the group admin can undo or revert settlements." },
         { status: 403 }
       );
+    }
+
+    const existingSettlement = await prisma.settlement.findFirst({
+      where: { id: settlementId, groupId: group.id },
+    });
+
+    if (!existingSettlement) {
+      return NextResponse.json({ error: "Settlement not found in this group" }, { status: 404 });
     }
 
     await prisma.settlement.delete({
